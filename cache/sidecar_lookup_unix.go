@@ -6,7 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"unicode/utf8"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -35,10 +35,21 @@ func absentLongSidecar(path string, lookupErr error) bool {
 	if err != unix.ENAMETOOLONG {
 		return errors.Is(err, os.ErrNotExist)
 	}
-	// A shorter Unicode spelling may still name a live WAL on a
-	// normalization-insensitive filesystem. Preserve the lookup error.
+	return exceedsLocalNameLimit(fd, leaf)
+}
+
+// An overlong spelling is ambiguous if Unicode normalization or case folding
+// could produce a shorter one. These pairs cover the all-ASCII multi-letter
+// folds, including ff in ffi and ffl. Keep the table checked against x/text.
+func unshortenableASCII(leaf string) bool {
 	for i := range len(leaf) {
-		if leaf[i] >= utf8.RuneSelf {
+		if leaf[i] < '!' || leaf[i] > '~' {
+			return false
+		}
+	}
+	lower := strings.ToLower(leaf)
+	for _, pair := range []string{"ss", "ff", "fi", "fl", "st"} {
+		if strings.Contains(lower, pair) {
 			return false
 		}
 	}

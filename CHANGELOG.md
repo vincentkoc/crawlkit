@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Preserve SQLite data when a long Unicode spelling prevents checking for an existing WAL during capture.
+- Preserve SQLite data when a long spelling prevents checking for an existing WAL on a normalizing or case-folding filesystem.
 
 - Capture main-only SQLite databases on Linux and macOS when an optional sidecar name exceeds the directory’s filename limit.
 
