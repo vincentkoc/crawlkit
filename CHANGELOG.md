@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refresh row counts and table names when a backup reuses a verified encrypted shard.
+
 - Use the selected POSIX archive directory consistently for backup manifests, writer locks, encrypted objects and stale-shard cleanup.
 
 - Support long file and SQLite capture names when their final filenames fit the filesystem.
