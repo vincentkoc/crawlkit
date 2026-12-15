@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/openclaw/crawlkit/internal/pathjoin"
 )
 
 type Options struct {
@@ -29,6 +31,17 @@ func EnsureRepo(ctx context.Context, opts Options) error {
 	opts = normalize(opts)
 	if strings.TrimSpace(opts.RepoPath) == "" {
 		return errors.New("repo path is required")
+	}
+	if pathjoin.HasPOSIXParent(opts.RepoPath) {
+		// Resolve through the last parent component before Git or filepath.Dir
+		// cleans the destination. The suffix can contain directories to create.
+		start := strings.LastIndex("/"+opts.RepoPath+"/", "/../")
+		end := start + len("..")
+		parent, err := pathjoin.ResolveDir(opts.RepoPath[:end])
+		if err != nil {
+			return fmt.Errorf("resolve repo parent: %w", err)
+		}
+		opts.RepoPath = filepath.Join(parent, strings.TrimLeft(opts.RepoPath[end:], "/"))
 	}
 	if _, err := os.Stat(filepath.Join(opts.RepoPath, ".git")); err == nil {
 		if opts.DirMode != 0 {

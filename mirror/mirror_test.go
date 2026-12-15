@@ -1456,3 +1456,76 @@ func TestMirrorRepositoryVariableNames(t *testing.T) {
 		}
 	}
 }
+
+func TestEnsureRepoResolvesParentAfterSymlink(t *testing.T) {
+	if filepath.Separator != '/' {
+		t.Skip("POSIX parent traversal")
+	}
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name                      string
+		existing, clone, relative bool
+	}{
+		{"open-existing", true, true, false},
+		{"clone-new", false, true, false},
+		{"init-relative", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			t.Chdir(base)
+			physical := filepath.Join(base, "physical")
+			child := filepath.Join(physical, "child")
+			if err := os.MkdirAll(child, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(base, "link")
+			if err := os.Symlink(child, link); err != nil {
+				t.Fatal(err)
+			}
+			lexical := filepath.Join(base, "nested", "archive")
+			actual := filepath.Join(physical, "nested", "archive")
+			opts := Options{RepoPath: link + "/../nested/archive"}
+			if tc.relative {
+				opts.RepoPath = "link/../nested/archive"
+			}
+			if tc.clone {
+				opts.Remote = filepath.Join(base, "origin.git")
+				if err := run(ctx, base, "git", "init", "--bare", opts.Remote); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.existing {
+				if err := EnsureRepo(ctx, Options{RepoPath: actual}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := EnsureRepo(ctx, Options{RepoPath: lexical, Branch: "untouched"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := EnsureRepo(ctx, opts); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(actual, ".git")); err != nil {
+				t.Fatalf("selected physical repo: %v", err)
+			}
+			if tc.clone {
+				origin, err := output(ctx, actual, "git", "remote", "get-url", "origin")
+				if err != nil || strings.TrimSpace(origin) != opts.Remote {
+					t.Fatalf("physical origin = %q, %v", origin, err)
+				}
+			}
+			if tc.existing {
+				if _, err := os.Stat(lexical); !os.IsNotExist(err) {
+					t.Fatalf("unexpected lexical destination: %v", err)
+				}
+			} else {
+				names, err := output(ctx, lexical, "git", "remote")
+				branch, branchErr := output(ctx, lexical, "git", "symbolic-ref", "HEAD")
+				if err != nil || names != "" || branchErr != nil || strings.TrimSpace(branch) != "refs/heads/untouched" {
+					t.Fatalf("lexical repository changed: remotes %q, %v; branch %q, %v", names, err, branch, branchErr)
+				}
+			}
+		})
+	}
+}
