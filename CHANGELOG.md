@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep a short, usable path for stable cache copies when resolving the staging directory would exceed a filesystem path limit or require additional metadata access.
+
 - Preserve owner access to stable cache copies when the process umask masks owner permissions.
 
 - Create SQLite databases on Darwin and Linux when the requested path fits but the temporary filename exceeds the path limit.
