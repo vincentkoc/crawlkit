@@ -303,9 +303,9 @@ fi
 	}
 }
 
-func TestCheckoutFetchedWithReftable(t *testing.T) {
+func TestPullWithLongReftableBranch(t *testing.T) {
 	ctx := t.Context()
-	opts := Options{RepoPath: t.TempDir(), Git: "git", Branch: "archive"}
+	opts := Options{RepoPath: t.TempDir(), Git: "git", Branch: strings.Repeat("a", 260)}
 	out, err := output(ctx, opts.RepoPath, opts.Git, "init", "--ref-format=reftable", "-b", "seed")
 	if err != nil {
 		if strings.Contains(out, "unknown option") || strings.Contains(out, "unknown ref storage format") {
@@ -319,25 +319,27 @@ func TestCheckoutFetchedWithReftable(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTestCommit(t, ctx, opts, "item", "later", "later")
+	opts.Remote = opts.RepoPath
+	ref := "refs/remotes/origin/" + opts.Branch
 	for _, args := range [][]string{
-		{"remote", "add", "origin", t.TempDir()},
-		{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/archive"},
-		{"update-ref", "refs/remotes/origin/archive", id},
-		{"tag", "refs/remotes/origin/archive"},
+		{"branch", "source", id},
+		{"remote", "add", "origin", opts.Remote},
+		{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/source:" + ref},
+		{"tag", ref},
 	} {
 		if err := run(ctx, opts.RepoPath, opts.Git, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := checkoutFetched(ctx, opts, id); err != nil {
+	if err := Pull(ctx, opts); err != nil {
 		t.Fatal(err)
 	}
 	got, err := ResolveCommit(ctx, opts, "HEAD")
 	if err != nil || got != id {
 		t.Fatalf("checked out %q, %v; want %q", got, err, id)
 	}
-	merge, err := output(ctx, opts.RepoPath, opts.Git, "config", "--get", "branch.archive.merge")
-	if err != nil || strings.TrimSpace(merge) != "refs/heads/main" {
+	merge, err := output(ctx, opts.RepoPath, opts.Git, "config", "--get", "branch."+opts.Branch+".merge")
+	if err != nil || strings.TrimSpace(merge) != "refs/heads/source" {
 		t.Fatalf("upstream merge = %q, %v", merge, err)
 	}
 }
@@ -410,5 +412,34 @@ func TestCheckoutFetchedMatchesNativeTrackingConfiguration(t *testing.T) {
 				t.Fatalf("tracking result = %+v; native Git produced %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestPullWithRelativeTemporaryDirectory(t *testing.T) {
+	base := t.TempDir()
+	opts := Options{RepoPath: filepath.Join(base, "mirror"), Git: "git", Branch: "source"}
+	if err := EnsureRepo(t.Context(), opts); err != nil {
+		t.Fatal(err)
+	}
+	writeTestCommit(t, t.Context(), opts, "data", "one", "seed")
+	opts.Remote = opts.RepoPath
+	opts.Branch = "archive"
+	t.Chdir(base)
+	if err := os.Mkdir("tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, "tmp")
+	}
+	for _, args := range [][]string{
+		{"remote", "add", "origin", opts.Remote},
+		{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/source:refs/remotes/origin/archive"},
+	} {
+		if err := run(t.Context(), opts.RepoPath, opts.Git, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Pull(t.Context(), opts); err != nil {
+		t.Fatal(err)
 	}
 }

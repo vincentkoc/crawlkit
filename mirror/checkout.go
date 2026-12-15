@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/openclaw/crawlkit/internal/pathjoin"
 )
 
 // Git decides upstreams from ordered fetch refspecs and branch.autoSetupMerge.
@@ -29,7 +32,7 @@ func checkoutTracking(ctx context.Context, opts Options, ref, id string) ([]stri
 			config = append(config, "-c", key+"="+value)
 		}
 	}
-	format, err := output(ctx, opts.RepoPath, opts.Git, "rev-parse", "--show-object-format")
+	formats, err := output(ctx, opts.RepoPath, opts.Git, "rev-parse", "--show-object-format", "--show-ref-format")
 	if err != nil {
 		return nil, err
 	}
@@ -42,6 +45,16 @@ func checkoutTracking(ctx context.Context, opts Options, ref, id string) ([]stri
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
+	if !filepath.IsAbs(dir) {
+		physical, err := pathjoin.ResolveDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		dir, err = filepath.Abs(physical)
+		if err != nil {
+			return nil, err
+		}
+	}
 	probe := func(useObjects bool, args ...string) (string, error) {
 		cmd := gitCommand(ctx, opts.RepoPath, opts.Git, append([]string{"-C", dir}, args...)...)
 		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
@@ -58,7 +71,16 @@ func checkoutTracking(ctx context.Context, opts Options, ref, id string) ([]stri
 		}
 		return out, nil
 	}
-	if _, err := probe(false, "init", "--bare", "--template=", "--object-format="+strings.TrimSpace(format)); err != nil {
+	initArgs := []string{"init", "--bare", "--template="}
+	for _, format := range strings.Fields(formats) {
+		switch format {
+		case "sha1", "sha256":
+			initArgs = append(initArgs, "--object-format="+format)
+		case "files", "reftable":
+			initArgs = append(initArgs, "--ref-format="+format)
+		}
+	}
+	if _, err := probe(false, initArgs...); err != nil {
 		return nil, err
 	}
 	if _, err := probe(true, "update-ref", ref, id); err != nil {
