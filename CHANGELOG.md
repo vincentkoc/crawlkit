@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Stop full and incremental snapshot imports when a row filter cancels the context, before passing that row to a writer.
+
 - Preserve the caller’s table-name slice when a full snapshot import uses the default deletion list.
 
 - Open read-only `:memory:` stores as anonymous SQLite databases without looking for a file on disk.
