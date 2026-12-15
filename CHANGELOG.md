@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Clean up SQLite capture staging in a write/search-only destination after publication or a failed copy.
+
 - Report errors reading the selected branch's tracking configuration during mirror pull and preserve exact remote names.
 
 - Preserve local commits when Git branch lookup fails during mirror pull.
