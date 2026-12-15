@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep stable copies in the selected directory when its POSIX path traverses a symlink before a parent component.
+
 - Preserve owner access to stable cache copies under restrictive umasks, including on filesystems that limit permission changes for already-private entries.
 
 - Identify the last file that changed when a stable multi-file cache copy exhausts its retries.

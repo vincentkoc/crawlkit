@@ -2,7 +2,11 @@
 
 package cache
 
-import "os"
+import (
+	"os"
+
+	"github.com/openclaw/crawlkit/internal/pathjoin"
+)
 
 func makeStableDir(parent string) (string, error) {
 	dir, err := os.MkdirTemp(parent, "crawlkit-stable-")
@@ -16,5 +20,10 @@ func makeStableDir(parent string) (string, error) {
 		_ = os.Remove(dir)
 		return "", err
 	}
-	return dir, nil
+	resolved, err := pathjoin.ResolveDir(dir)
+	if err != nil {
+		_ = os.Remove(dir)
+		return "", err
+	}
+	return resolved, nil
 }
