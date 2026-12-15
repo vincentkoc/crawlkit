@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve owner access to stable cache copies when the process umask masks owner permissions.
+
 - Create SQLite databases on Darwin and Linux when the requested path fits but the temporary filename exceeds the path limit.
 
 - Bind relative SQLite database paths to the physical Windows directory when the working directory is a junction. Reject resolved targets whose trailing spaces or dots would redirect SQLite to a neighboring file.
