@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Check out and rebase against the fetched archive branch when a tag shares its remote-tracking shorthand.
+- Pin checkout and rebase to the fetched archive commit when tags resemble branch or remote-tracking references. Respect Git’s branch tracking policy when creating the local branch.
 
 - Keep mirrors local-only when a differently named remote contains the word origin after a Unicode space.
 

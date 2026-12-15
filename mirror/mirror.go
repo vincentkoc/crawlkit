@@ -3,6 +3,7 @@ package mirror
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 type Options struct {
@@ -23,6 +25,41 @@ type Options struct {
 	Git      string
 	// DirMode enforces repository-root permissions on POSIX filesystems when nonzero.
 	DirMode os.FileMode
+}
+
+// exactRef returns the object ID of this ref, or an empty string if absent.
+// A revision argument can resolve a differently named tag through Git's DWIM rules.
+func exactRef(ctx context.Context, opts Options, ref string) (string, error) {
+	raw, err := output(ctx, opts.RepoPath, opts.Git, "for-each-ref", "--format=%(refname)%00%(objectname)", "--", ref)
+	if err != nil {
+		return "", fmt.Errorf("look up git ref %q: %w", ref, err)
+	}
+	for line := range strings.SplitSeq(raw, "\n") {
+		name, id, ok := strings.Cut(line, "\x00")
+		if ok && name == ref {
+			return strings.TrimSuffix(id, "\r"), nil
+		}
+	}
+	return "", nil
+}
+
+// Checking out an object ID alone loses Git's normal upstream setup. Expose
+// the fetched commit through a unique ref with a command-local fetch mapping,
+// so checkout can apply the user's branch tracking policy to that exact commit.
+func checkoutFetched(ctx context.Context, opts Options, id string) (err error) {
+	pin := "refs/crawlkit-checkout-" + rand.Text()
+	if err := run(ctx, opts.RepoPath, opts.Git, "update-ref", "--no-deref", pin, id, ""); err != nil {
+		return err
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if releaseErr := run(cleanup, opts.RepoPath, opts.Git, "update-ref", "--no-deref", "-d", pin, id); releaseErr != nil {
+			err = errors.Join(err, fmt.Errorf("release checkout ref: %w", releaseErr))
+		}
+	}()
+	mapping := "remote.origin.fetch=+refs/heads/" + opts.Branch + ":" + pin
+	return run(ctx, opts.RepoPath, opts.Git, "-c", mapping, "checkout", "-B", opts.Branch, pin)
 }
 
 func EnsureRepo(ctx context.Context, opts Options) error {
@@ -55,8 +92,12 @@ func EnsureRepo(ctx context.Context, opts Options) error {
 		}
 		if opts.Branch != "" {
 			remoteRef := "refs/remotes/origin/" + opts.Branch
-			if _, err := output(ctx, opts.RepoPath, opts.Git, "rev-parse", "--verify", remoteRef); err == nil {
-				return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch, remoteRef)
+			id, err := exactRef(ctx, opts, remoteRef)
+			if err != nil {
+				return err
+			}
+			if id != "" {
+				return checkoutFetched(ctx, opts, id)
 			}
 			return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch)
 		}
@@ -102,10 +143,14 @@ func Pull(ctx context.Context, opts Options) error {
 		return err
 	}
 	remoteRef := "refs/remotes/origin/" + opts.Branch
-	if _, err := output(ctx, opts.RepoPath, opts.Git, "rev-parse", "--verify", remoteRef); err != nil {
+	remoteID, err := exactRef(ctx, opts, remoteRef)
+	if err != nil {
+		return err
+	}
+	if remoteID == "" {
 		return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch)
 	}
-	return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch, remoteRef)
+	return checkoutFetched(ctx, opts, remoteID)
 }
 
 func PullCurrent(ctx context.Context, opts Options) error {
@@ -117,18 +162,24 @@ func PullCurrent(ctx context.Context, opts Options) error {
 		return err
 	}
 	remoteRef := "refs/remotes/origin/" + opts.Branch
-	_, remoteErr := output(ctx, opts.RepoPath, opts.Git, "rev-parse", "--verify", remoteRef)
-	_, localErr := output(ctx, opts.RepoPath, opts.Git, "rev-parse", "--verify", "refs/heads/"+opts.Branch)
-	if localErr != nil && remoteErr != nil {
+	remoteID, err := exactRef(ctx, opts, remoteRef)
+	if err != nil {
+		return err
+	}
+	localID, err := exactRef(ctx, opts, "refs/heads/"+opts.Branch)
+	if err != nil {
+		return err
+	}
+	if localID == "" && remoteID == "" {
 		return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch)
 	}
-	if localErr != nil {
-		return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch, remoteRef)
+	if localID == "" {
+		return checkoutFetched(ctx, opts, remoteID)
 	}
 	if err := run(ctx, opts.RepoPath, opts.Git, "checkout", opts.Branch); err != nil {
 		return err
 	}
-	if remoteErr != nil {
+	if remoteID == "" {
 		trackedRemote, err := output(ctx, opts.RepoPath, opts.Git, "config", "--get", "branch."+opts.Branch+".remote")
 		if err == nil && strings.TrimSpace(trackedRemote) == "origin" {
 			return fmt.Errorf("tracked remote branch origin/%s is missing", opts.Branch)
@@ -185,17 +236,25 @@ func syncBranchForWrite(ctx context.Context, opts Options) error {
 		return err
 	}
 	remoteRef := "refs/remotes/origin/" + opts.Branch
-	if _, err := output(ctx, opts.RepoPath, opts.Git, "rev-parse", "--verify", remoteRef); err != nil {
+	remoteID, err := exactRef(ctx, opts, remoteRef)
+	if err != nil {
+		return err
+	}
+	if remoteID == "" {
 		return nil
 	}
 	localRef := "refs/heads/" + opts.Branch
-	if _, err := output(ctx, opts.RepoPath, opts.Git, "rev-parse", "--verify", localRef); err != nil {
-		return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch, remoteRef)
+	localID, err := exactRef(ctx, opts, localRef)
+	if err != nil {
+		return err
+	}
+	if localID == "" {
+		return checkoutFetched(ctx, opts, remoteID)
 	}
 	if err := run(ctx, opts.RepoPath, opts.Git, "checkout", opts.Branch); err != nil {
 		return err
 	}
-	tagMoves, oldCommits, err := localOnlyTags(ctx, opts, remoteRef, localRef)
+	tagMoves, oldCommits, err := localOnlyTags(ctx, opts, remoteID, localID)
 	if err != nil {
 		return err
 	}
@@ -207,7 +266,7 @@ func syncBranchForWrite(ctx context.Context, opts Options) error {
 		"-c", "commit.gpgsign=false",
 		"-c", "user.name=crawlkit",
 		"-c", "user.email=crawlkit@example.invalid",
-		"rebase", "--reapply-cherry-picks", "--empty=keep", remoteRef,
+		"rebase", "--reapply-cherry-picks", "--empty=keep", remoteID,
 	); err != nil {
 		if stashed {
 			return fmt.Errorf("rebase archive branch (local changes remain in git stash): %w", err)
@@ -216,7 +275,7 @@ func syncBranchForWrite(ctx context.Context, opts Options) error {
 	}
 	var syncErr error
 	if len(tagMoves) > 0 {
-		newCommits, err := localCommits(ctx, opts, remoteRef, localRef)
+		newCommits, err := localCommits(ctx, opts, remoteID, "HEAD")
 		if err != nil {
 			syncErr = err
 		} else if len(newCommits) != len(oldCommits) {
