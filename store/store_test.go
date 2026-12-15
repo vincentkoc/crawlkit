@@ -726,40 +726,54 @@ func TestRelativeFileURIKeepsDatabaseAcrossConnections(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Chdir(first)
-	const uri = "file:records%20%23100%25.db?cache=private&_pragma=cache_size(139)#archive"
-	writable, err := Open(ctx, Options{Path: uri, MaxOpenConns: 2})
-	if err != nil {
-		t.Fatal(err)
+	const filename = "records%20%23100%25.db"
+	const options = "?cache=private&_pragma=cache_size(139)#archive"
+	uris := []string{"file:" + filename + options}
+	if runtime.GOOS == "windows" {
+		volume := filepath.VolumeName(first)
+		if len(volume) == 2 && volume[1] == ':' && volume == filepath.VolumeName(second) {
+			for _, prefix := range []string{"file:/", "file:///", "file://localhost/"} {
+				uris = append(uris, prefix+volume+filename+options)
+			}
+		}
 	}
-	defer writable.Close()
-	held, err := writable.DB().Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Close()
-	reader, err := OpenReadOnly(ctx, uri)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	reader.DB().SetMaxIdleConns(0)
-	t.Chdir(second)
-	for _, st := range []*Store{writable, reader} {
-		if st.Path() != uri {
-			t.Errorf("Path() = %q, want original URI", st.Path())
-		}
-		result, err := st.Query(ctx, "select version from main.schema_migrations")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := result.Rows[0][0]; got != int64(1) {
-			t.Errorf("new connection read version %v, want 1", got)
-		}
-		var cacheSize int
-		if err := st.DB().QueryRowContext(ctx, "pragma cache_size").Scan(&cacheSize); err != nil || cacheSize != 139 {
-			t.Errorf("cache size = %d, %v; want 139", cacheSize, err)
-		}
+	for _, uri := range uris {
+		t.Run(uri, func(t *testing.T) {
+			t.Chdir(first)
+			writable, err := Open(ctx, Options{Path: uri, MaxOpenConns: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writable.Close()
+			held, err := writable.DB().Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Close()
+			reader, err := OpenReadOnly(ctx, uri)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close()
+			reader.DB().SetMaxIdleConns(0)
+			t.Chdir(second)
+			for _, st := range []*Store{writable, reader} {
+				if st.Path() != uri {
+					t.Errorf("Path() = %q, want original URI", st.Path())
+				}
+				result, err := st.Query(ctx, "select version from main.schema_migrations")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := result.Rows[0][0]; got != int64(1) {
+					t.Errorf("new connection read version %v, want 1", got)
+				}
+				var cacheSize int
+				if err := st.DB().QueryRowContext(ctx, "pragma cache_size").Scan(&cacheSize); err != nil || cacheSize != 139 {
+					t.Errorf("cache size = %d, %v; want 139", cacheSize, err)
+				}
+			}
+		})
 	}
 }
 
@@ -768,7 +782,8 @@ func TestAnchorSQLiteDSNPreservesFileURISemantics(t *testing.T) {
 	for _, uri := range []string{
 		"file:?cache=private", "file::memory:?cache=shared", "file:%3Amemory%3A?cache=shared",
 		"file:shared?mode=memory&cache=shared", "file:shared?%6dode=%6demory%00suffix",
-		"file://localhost/root.db?mode=ro", "file:%2Fabsolute.db?mode=ro",
+		"file://localhost/C:/root.db?mode=ro", "file:%2FC%3A/absolute.db?mode=ro",
+		"file://invalid.example/path?mode=ro",
 		"file:symbol?vfs=custom", "file:%00ignored?cache=private",
 	} {
 		if got, err := anchorSQLiteDSN(uri); err != nil || got != uri {

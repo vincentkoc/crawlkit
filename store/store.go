@@ -437,8 +437,21 @@ func sqliteURIField(field string) string {
 // relative disk filenames against the process cwd on every pooled open.
 func anchorSQLiteDSN(dsn string) (string, error) {
 	path, query, _ := strings.Cut(strings.TrimPrefix(dsn, "file:"), "?")
+	if tail, ok := strings.CutPrefix(path, "//"); ok {
+		host, rest, found := strings.Cut(tail, "/")
+		if !found || (host != "" && host != "localhost") {
+			return dsn, nil
+		}
+		path = "/" + rest
+	}
 	name := sqliteURIField(path)
-	if name == "" || name == ":memory:" || strings.HasPrefix(name, "/") || filepath.IsAbs(name) {
+	// SQLite's Windows VFS drops the URI slash before a drive letter.
+	// /C:name then follows drive C's current directory, unlike /C:/name.
+	if runtime.GOOS == "windows" && len(name) >= 3 && name[0] == '/' && name[2] == ':' &&
+		(('A' <= name[1] && name[1] <= 'Z') || ('a' <= name[1] && name[1] <= 'z')) {
+		name = name[1:]
+	}
+	if name == "" || name == ":memory:" || filepath.IsAbs(name) {
 		return dsn, nil
 	}
 	var mode, vfs string
