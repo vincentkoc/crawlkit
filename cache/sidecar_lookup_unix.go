@@ -44,3 +44,8 @@ func unshortenableASCII(leaf string) bool {
 	}
 	return true
 }
+
+func exceedsLocalNameLimit(fd int, leaf string) bool {
+	limit := localNameLimit(fd)
+	return limit > 0 && int64(len(leaf)) > limit && unshortenableASCII(leaf)
+}
