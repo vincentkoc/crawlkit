@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep relative stable cache copies and their cleanup usable after the caller changes working directory.
+
 - Keep stable copies in the selected directory when its POSIX path traverses a symlink before a parent component.
 
 - Preserve owner access to stable cache copies under restrictive umasks, including on filesystems that limit permission changes for already-private entries.

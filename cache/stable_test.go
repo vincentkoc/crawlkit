@@ -682,3 +682,26 @@ func TestCopyStablePreservesTempDirectoryErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestStableCopySurvivesWorkingDirectoryChange(t *testing.T) {
+	base := t.TempDir()
+	t.Chdir(base)
+	if err := os.Mkdir("copies", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("source", []byte("archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path, cleanup, err := CopyStable(t.Context(), "source", StableOptions{TempDir: "copies"})
+	defer cleanup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "archive" {
+		t.Errorf("reopen after chdir: %q, %v", got, err)
+	}
+	cleanup()
+	assertEmptyDir(t, filepath.Join(base, "copies"))
+}
