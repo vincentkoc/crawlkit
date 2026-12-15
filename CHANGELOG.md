@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Restore the original directory-entry spelling when a SQLite bundle replacement rolls back on a case-insensitive or normalizing filesystem. Replacing an existing bundle requires listing the destination directory.
+
 - Keep file captures, stable copies and SQLite bundles in the selected directory when its POSIX path traverses a symlink before a parent component.
 
 - Resolve mirror history and write tags in the requested repository when a calling Git hook supplies its own repository and index paths.
