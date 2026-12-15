@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Preserve SQLite data when a long Unicode spelling prevents checking for an existing WAL during capture.
+- Preserve SQLite data when a long spelling prevents checking for an existing WAL on a normalizing or case-folding filesystem.
 
 - Restore through an exactly named existing macOS directory when its parent allows named access but denies directory listing.
 

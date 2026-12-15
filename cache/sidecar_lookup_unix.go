@@ -3,32 +3,44 @@
 package cache
 
 import (
-	"unicode/utf8"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
 
 // fstatat resolves just the leaf. A search descriptor does not require
 // directory-list permission. Older kernels may support only the read open.
-func inspectSidecarEntry(dir, leaf string) (bool, error) {
+func missingSidecarEntry(dir, leaf string) bool {
 	fd, err := unix.Open(dir, directorySearchFlag|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err == unix.EINVAL || err == unix.ENOTSUP {
 		fd, err = unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	}
 	if err != nil {
-		return false, err
+		return false
 	}
 	defer unix.Close(fd)
 	var info unix.Stat_t
 	err = unix.Fstatat(fd, leaf, &info, unix.AT_SYMLINK_NOFOLLOW)
 	if err == unix.ENAMETOOLONG {
-		// A shorter Unicode spelling may still name a live WAL on a
-		// normalization-insensitive filesystem. Preserve the lookup error.
-		for i := range len(leaf) {
-			if leaf[i] >= utf8.RuneSelf {
-				return false, err
-			}
+		return exceedsLocalNameLimit(fd, leaf)
+	}
+	return err == unix.ENOENT
+}
+
+// An overlong spelling is ambiguous if Unicode normalization or case folding
+// could produce a shorter one. These pairs cover the all-ASCII multi-letter
+// folds, including ff in ffi and ffl. Keep the table checked against x/text.
+func unshortenableASCII(leaf string) bool {
+	for i := range len(leaf) {
+		if leaf[i] < '!' || leaf[i] > '~' {
+			return false
 		}
 	}
-	return true, err
+	lower := strings.ToLower(leaf)
+	for _, pair := range []string{"ss", "ff", "fi", "fl", "st"} {
+		if strings.Contains(lower, pair) {
+			return false
+		}
+	}
+	return true
 }

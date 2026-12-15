@@ -2,14 +2,17 @@
 
 package cache
 
-import "os"
+import (
+	"errors"
+	"os"
+)
 
-func inspectSidecarEntry(dir, leaf string) (bool, error) {
+func missingSidecarEntry(dir, leaf string) bool {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return false, err
+		return false
 	}
 	defer root.Close()
 	_, err = root.Lstat(leaf)
-	return true, err
+	return errors.Is(err, os.ErrNotExist)
 }

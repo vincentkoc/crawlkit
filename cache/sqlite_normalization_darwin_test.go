@@ -76,71 +76,79 @@ func TestSnapshotSQLitePreservesWALAcrossNormalizedSpellings(t *testing.T) {
 		}
 	}
 
-	// Darwin filesystems can count filename components in different units.
-	// Use the longest fixture on the current volume that holds the NFC WAL.
-	count := 85
-	probe := filepath.Join(t.TempDir(), strings.Repeat("각", count)+"-wal")
-	if err := os.WriteFile(probe, nil, 0o600); errors.Is(err, syscall.ENAMETOOLONG) {
-		count = 83
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	nfc := strings.Repeat("각", count)
-	nfd := strings.Repeat("\u1100\u1161\u11a8", count)
-
-	for _, reused := range []bool{false, true} {
-		fixture := "source"
-		if reused {
-			fixture = "destination"
-		}
-		t.Run(fixture, func(t *testing.T) {
-			src, dest := t.TempDir(), t.TempDir()
-			source, target := filepath.Join(src, nfd), filepath.Join(dest, "copy.db")
-			bundle := filepath.Join(src, nfc)
-			name := "copy.db"
-			if reused {
-				source, target = filepath.Join(src, "fresh"), filepath.Join(dest, nfc)
-				bundle, name = target, nfd
-				write(t, source, main)
+	for _, spellings := range []struct {
+		label, stored, lookup string
+		count                 int
+	}{
+		{"normalization", "각", "\u1100\u1161\u11a8", 85},
+		{"case-fold", "ß", "ss", 126},
+		{"ligature", "ﬃ", "ffi", 84},
+	} {
+		t.Run(spellings.label, func(t *testing.T) {
+			count := spellings.count
+			probe := filepath.Join(t.TempDir(), strings.Repeat(spellings.stored, count)+"-wal")
+			if err := os.WriteFile(probe, nil, 0o600); errors.Is(err, syscall.ENAMETOOLONG) {
+				count = 251 / len(spellings.stored)
+			} else if err != nil {
+				t.Fatal(err)
 			}
-			write(t, bundle, main)
-			write(t, bundle+"-wal", wal)
-			checkRows(t, bundle, 41)
-			alias := filepath.Join(filepath.Dir(bundle), nfd)
-			info, aliasErr := os.Stat(alias)
-			if aliasErr == nil {
-				stored, err := os.Stat(bundle)
-				if err != nil || !os.SameFile(info, stored) {
-					t.Fatalf("fixture spellings identify different files: %v", err)
+			stored := strings.Repeat(spellings.stored, count)
+			lookup := strings.Repeat(spellings.lookup, count)
+			for _, reused := range []bool{false, true} {
+				fixture := "source"
+				if reused {
+					fixture = "destination"
 				}
-			} else if !errors.Is(aliasErr, os.ErrNotExist) && !errors.Is(aliasErr, syscall.ENAMETOOLONG) {
-				t.Fatal(aliasErr)
-			}
-			snapshot, err := SnapshotSQLite(SQLiteSnapshotOptions{SourcePath: source, DestinationDir: dest, Name: name})
-			if err != nil {
-				if snapshot.Path != "" || (!errors.Is(err, syscall.ENAMETOOLONG) && !(errors.Is(aliasErr, os.ErrNotExist) && errors.Is(err, os.ErrNotExist))) {
-					t.Fatalf("unexpected refusal: %+v, %v", snapshot, err)
-				}
-				checkRows(t, bundle, 41)
-				if !reused {
-					assertEmptyDir(t, dest)
-				} else if !bytes.Equal(read(t, bundle+"-wal"), wal) || !bytes.Equal(read(t, bundle), main) {
-					t.Fatal("refusal changed the prior bundle")
-				}
-				return
-			}
-			if reused && aliasErr != nil {
-				checkRows(t, bundle, 41)
-				checkRows(t, snapshot.Path, 0)
-				return
-			}
-			if reused {
-				if _, err := os.Lstat(target + "-wal"); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("stale destination WAL after successful capture: %v", err)
-				}
-				checkRows(t, target, 0)
-			} else {
-				checkRows(t, target, 41)
+				t.Run(fixture, func(t *testing.T) {
+					src, dest := t.TempDir(), t.TempDir()
+					source, target := filepath.Join(src, lookup), filepath.Join(dest, "copy.db")
+					bundle := filepath.Join(src, stored)
+					name := "copy.db"
+					if reused {
+						source, target = filepath.Join(src, "fresh"), filepath.Join(dest, stored)
+						bundle, name = target, lookup
+						write(t, source, main)
+					}
+					write(t, bundle, main)
+					write(t, bundle+"-wal", wal)
+					checkRows(t, bundle, 41)
+					alias := filepath.Join(filepath.Dir(bundle), lookup)
+					info, aliasErr := os.Stat(alias)
+					if aliasErr == nil {
+						stored, err := os.Stat(bundle)
+						if err != nil || !os.SameFile(info, stored) {
+							t.Fatalf("fixture spellings identify different files: %v", err)
+						}
+					} else if !errors.Is(aliasErr, os.ErrNotExist) && !errors.Is(aliasErr, syscall.ENAMETOOLONG) {
+						t.Fatal(aliasErr)
+					}
+					snapshot, err := SnapshotSQLite(SQLiteSnapshotOptions{SourcePath: source, DestinationDir: dest, Name: name})
+					if err != nil {
+						if snapshot.Path != "" || (!errors.Is(err, syscall.ENAMETOOLONG) && !(errors.Is(aliasErr, os.ErrNotExist) && errors.Is(err, os.ErrNotExist))) {
+							t.Fatalf("unexpected refusal: %+v, %v", snapshot, err)
+						}
+						checkRows(t, bundle, 41)
+						if !reused {
+							assertEmptyDir(t, dest)
+						} else if !bytes.Equal(read(t, bundle+"-wal"), wal) || !bytes.Equal(read(t, bundle), main) {
+							t.Fatal("refusal changed the prior bundle")
+						}
+						return
+					}
+					if reused && aliasErr != nil {
+						checkRows(t, bundle, 41)
+						checkRows(t, snapshot.Path, 0)
+						return
+					}
+					if reused {
+						if _, err := os.Lstat(target + "-wal"); !errors.Is(err, os.ErrNotExist) {
+							t.Fatalf("stale destination WAL after successful capture: %v", err)
+						}
+						checkRows(t, target, 0)
+					} else {
+						checkRows(t, target, 41)
+					}
+				})
 			}
 		})
 	}
