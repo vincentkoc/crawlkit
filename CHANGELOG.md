@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Capture main-only SQLite databases on Linux and macOS when an optional sidecar name exceeds the directory’s filename limit.
+
 - Capture SQLite bundles whose member names fit the filesystem but leave no room for a staging suffix.
 
 - Distinguish folded spellings of independent SQLite directory links on APFS.
