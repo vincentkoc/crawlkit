@@ -53,3 +53,29 @@ func TestStableCopyRetainsOwnerAccess(t *testing.T) {
 		t.Fatalf("cleanup left %d entries, err %v", len(entries), err)
 	}
 }
+
+func TestStableModeDoesNotRequirePermissionToChmodPrivateEntries(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "copy")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]os.FileMode{dir: 0o700, file: 0o600} {
+		if err := os.Chmod(path, want); err != nil {
+			t.Fatal(err)
+		}
+		stat := func() (os.FileInfo, error) { return os.Stat(path) }
+		deny := func(os.FileMode) error { return os.ErrPermission }
+		if err := ensureStableMode(want, stat, deny); err != nil {
+			t.Fatalf("already private %s: %v", filepath.Base(path), err)
+		}
+	}
+	if err := os.Chmod(file, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	stat := func() (os.FileInfo, error) { return os.Stat(file) }
+	err := ensureStableMode(0o600, stat, func(os.FileMode) error { return os.ErrPermission })
+	if err != os.ErrPermission {
+		t.Fatalf("refused mode repair returned %v", err)
+	}
+}

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Preserve owner access to stable cache copies when the process umask masks owner permissions.
+- Preserve owner access to stable cache copies under restrictive umasks, including on filesystems that limit permission changes for already-private entries.
 
 - Identify the last file that changed when a stable multi-file cache copy exhausts its retries.
 
