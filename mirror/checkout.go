@@ -36,7 +36,11 @@ func checkoutTracking(ctx context.Context, opts Options, ref, id string) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	objects, err := output(ctx, opts.RepoPath, opts.Git, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+	rawObjects, err := output(ctx, opts.RepoPath, opts.Git, "rev-parse", "--git-path", "objects")
+	if err != nil {
+		return nil, err
+	}
+	objects, err := absoluteDirectory(opts.RepoPath, strings.TrimSuffix(rawObjects, "\n"))
 	if err != nil {
 		return nil, err
 	}
@@ -45,15 +49,9 @@ func checkoutTracking(ctx context.Context, opts Options, ref, id string) ([]stri
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	if !filepath.IsAbs(dir) {
-		physical, err := pathjoin.ResolveDir(dir)
-		if err != nil {
-			return nil, err
-		}
-		dir, err = filepath.Abs(physical)
-		if err != nil {
-			return nil, err
-		}
+	dir, err = absoluteDirectory("", dir)
+	if err != nil {
+		return nil, err
 	}
 	probe := func(useObjects bool, args ...string) (string, error) {
 		cmd := gitCommand(ctx, opts.RepoPath, opts.Git, append([]string{"-C", dir}, args...)...)
@@ -63,7 +61,7 @@ func checkoutTracking(ctx context.Context, opts Options, ref, id string) ([]stri
 		})
 		cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
 		if useObjects {
-			cmd.Env = append(cmd.Env, "GIT_OBJECT_DIRECTORY="+strings.TrimSuffix(objects, "\n"))
+			cmd.Env = append(cmd.Env, "GIT_OBJECT_DIRECTORY="+objects)
 		}
 		out, err := gitOutput(cmd)
 		if err != nil {
@@ -100,11 +98,27 @@ func checkoutTracking(ctx context.Context, opts Options, ref, id string) ([]stri
 	key := "branch." + opts.Branch + "."
 	for entry := range strings.SplitSeq(raw, "\x00") {
 		name, value, ok := strings.Cut(entry, "\n")
-		if ok && (name == key+"remote" || name == key+"merge") {
+		if ok && (name == key+"remote" || name == key+"merge" || name == key+"rebase") {
 			tracking = append(tracking, name[len(key):]+"="+value)
 		}
 	}
 	return tracking, nil
+}
+
+// Git reports paths relative to its invocation directory. Preserve the
+// filesystem's selection when a symlink precedes a parent component.
+func absoluteDirectory(base, path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	if base != "" {
+		path = base + string(filepath.Separator) + path
+	}
+	physical, err := pathjoin.ResolveDir(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(physical)
 }
 
 func checkoutFetched(ctx context.Context, opts Options, id string) (err error) {
@@ -117,7 +131,15 @@ func checkoutFetched(ctx context.Context, opts Options, id string) (err error) {
 	// the transaction before checkout needs to update the local branch.
 	input := "verify " + ref + "\x00" + id + "\x00"
 	args := []string{"checkout", "--no-track", "-B", opts.Branch, id}
+	legacy := false
 	if len(tracking) > 0 {
+		inherit, err := supportsTrackingInheritance(ctx, opts)
+		if err != nil {
+			return err
+		}
+		legacy = !inherit
+	}
+	if len(tracking) > 0 && !legacy {
 		name := "crawlkit-checkout-" + rand.Text()
 		pin := "refs/heads/" + name
 		input += "create " + pin + "\x00" + id + "\x00"
@@ -147,6 +169,9 @@ func checkoutFetched(ctx context.Context, opts Options, id string) (err error) {
 	cmd.Stderr = &diagnostic
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("verify archive checkout: %w: %s", err, redactGitURLs(strings.TrimSpace(diagnostic.String())))
+	}
+	if legacy {
+		return checkoutLegacy(ctx, opts, id, tracking)
 	}
 	return run(ctx, opts.RepoPath, opts.Git, args...)
 }

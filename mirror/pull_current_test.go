@@ -130,6 +130,24 @@ func TestPullUsesOnlyTheExactRemoteTrackingRef(t *testing.T) {
 	}
 }
 
+func requireTrackingMode(t *testing.T, mode string) {
+	t.Helper()
+	if mode == "simple" || mode == "inherit" {
+		// These policies appeared after basic automatic tracking.
+		repo := t.TempDir()
+		if err := run(t.Context(), repo, "git", "init", "--bare"); err != nil {
+			t.Fatal(err)
+		}
+		out, err := output(t.Context(), repo, "git", "-c", "branch.autoSetupMerge="+mode, "branch", "--list")
+		if err != nil && strings.Contains(out, "bad boolean config value") {
+			t.Skipf("installed Git does not support branch.autoSetupMerge=%s", mode)
+		}
+		if err != nil {
+			t.Fatalf("read native tracking policy: %v: %s", err, out)
+		}
+	}
+}
+
 func TestCheckoutFetchedVerifiesCommitAndPreservesTrackingPolicy(t *testing.T) {
 	ctx := t.Context()
 	opts := Options{RepoPath: t.TempDir(), Branch: "main"}
@@ -151,6 +169,7 @@ func TestCheckoutFetchedVerifiesCommitAndPreservesTrackingPolicy(t *testing.T) {
 	}
 	for _, mode := range []string{"true", "false", "simple", "inherit"} {
 		t.Run(mode, func(t *testing.T) {
+			requireTrackingMode(t, mode)
 			branch := "archive-" + mode
 			target := Options{RepoPath: opts.RepoPath, Branch: branch, Git: "git"}
 			if err := run(ctx, opts.RepoPath, "git", "config", "branch.autoSetupMerge", mode); err != nil {
@@ -217,6 +236,7 @@ func TestCheckoutFetchedTracksRenamedFetchSource(t *testing.T) {
 		{"true", "+refs/heads/source/*:refs/remotes/origin/copy-*", "copy-news", "refs/heads/source/news"},
 	} {
 		t.Run(tc.branch, func(t *testing.T) {
+			requireTrackingMode(t, tc.mode)
 			target := opts
 			target.Branch = tc.branch
 			for _, args := range [][]string{
@@ -246,6 +266,11 @@ func TestCanceledCheckoutReleasesCommittedPin(t *testing.T) {
 	opts := Options{RepoPath: t.TempDir(), Git: "git", Branch: "archive"}
 	if err := EnsureRepo(t.Context(), opts); err != nil {
 		t.Fatal(err)
+	}
+	if supported, err := supportsTrackingInheritance(t.Context(), opts); err != nil {
+		t.Fatal(err)
+	} else if !supported {
+		t.Skip("this Git uses checkout without a temporary branch")
 	}
 	writeTestCommit(t, t.Context(), opts, "item", "fetched", "fetched")
 	id, err := ResolveCommit(t.Context(), opts, "HEAD")
@@ -359,6 +384,7 @@ func TestCheckoutFetchedMatchesNativeTrackingConfiguration(t *testing.T) {
 		{"two-remotes", "true", []string{"+refs/heads/*:refs/remotes/origin/*"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			requireTrackingMode(t, tc.mode)
 			type result struct {
 				ok       bool
 				upstream string
@@ -442,4 +468,76 @@ func TestPullWithRelativeTemporaryDirectory(t *testing.T) {
 	if err := Pull(t.Context(), opts); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestLegacyCheckoutRestoresTrackingAfterRefusal(t *testing.T) {
+	ctx := t.Context()
+	opts := Options{RepoPath: t.TempDir(), Git: "git", Branch: "seed"}
+	if err := EnsureRepo(ctx, opts); err != nil {
+		t.Fatal(err)
+	}
+	writeTestCommit(t, ctx, opts, "item", "old", "old")
+	id, err := ResolveCommit(ctx, opts, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestCommit(t, ctx, opts, "item", "later", "later")
+	opts.Branch = "archive"
+	for _, args := range [][]string{
+		{"branch", opts.Branch},
+		{"config", "branch.archive.remote", "other"},
+		{"config", "--add", "branch.archive.merge", "refs/heads/one"},
+		{"config", "--add", "branch.archive.merge", "refs/heads/two"},
+	} {
+		if err := run(ctx, opts.RepoPath, opts.Git, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings := []string{"remote=origin", "merge=refs/heads/main", "rebase=true"}
+	if err := os.WriteFile(filepath.Join(opts.RepoPath, "item"), []byte("dirty"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkoutLegacy(ctx, opts, id, settings); err == nil {
+		t.Fatal("checkout accepted a conflicting dirty path")
+	}
+	got, err := output(ctx, opts.RepoPath, opts.Git, "config", "--local", "--null", "--get-regexp", "^branch\\.archive\\.")
+	want := "branch.archive.remote\nother\x00branch.archive.merge\nrefs/heads/one\x00branch.archive.merge\nrefs/heads/two\x00"
+	if err != nil || got != want {
+		t.Fatalf("after refusal branch config = %q, %v; want %q", got, err, want)
+	}
+	if err := run(ctx, opts.RepoPath, opts.Git, "checkout", "--", "item"); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkoutLegacy(ctx, opts, id, settings); err != nil {
+		t.Fatal(err)
+	}
+	got, err = ResolveCommit(ctx, opts, "HEAD")
+	if err != nil || got != id {
+		t.Fatalf("retried checkout = %q, %v; want %q", got, err, id)
+	}
+	t.Run("post-checkout failure", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("uses a POSIX hook")
+		}
+		hooks := t.TempDir()
+		for _, args := range [][]string{
+			{"checkout", "seed"},
+			{"config", "branch.archive.remote", "prior"},
+			{"config", "core.hooksPath", hooks},
+		} {
+			if err := run(ctx, opts.RepoPath, opts.Git, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkoutLegacy(ctx, opts, id, settings); err == nil {
+			t.Fatal("post-checkout hook failure was lost")
+		}
+		value, err := output(ctx, opts.RepoPath, opts.Git, "config", "--get", "branch.archive.remote")
+		if err != nil || strings.TrimSpace(value) != "origin" {
+			t.Fatalf("installed branch tracking = %q, %v", value, err)
+		}
+	})
 }
