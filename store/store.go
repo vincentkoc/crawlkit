@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"net/url"
@@ -11,11 +12,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/openclaw/crawlkit/internal/sqlident"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 const DefaultBusyTimeoutMillis = 5000
@@ -57,7 +59,7 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := openDB(path, writeDSN(path))
+	db, err := openDB(ctx, path, writeDSN(path))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
@@ -112,7 +114,7 @@ func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := openDB(resolved, readOnlyDSN(resolved))
+	db, err := openDB(ctx, resolved, readOnlyDSN(resolved))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite readonly: %w", err)
 	}
@@ -363,10 +365,6 @@ func resolveDBPath(path string) (string, error) {
 	if _, leaf := filepath.Split(path); leaf == "" || leaf == "." || leaf == ".." {
 		return "", errors.New("sqlite filesystem path must end in a filename")
 	}
-	return absoluteDBPath(path)
-}
-
-func absoluteDBPath(path string) (string, error) {
 	if filepath.IsAbs(path) {
 		return path, nil
 	}
@@ -413,76 +411,86 @@ func pinRelativeDBPath(original, resolved string) (string, error) {
 	return target, nil
 }
 
-// Keep the URI options byte-for-byte. SQLite decodes valid percent escapes,
-// leaves malformed escapes literal, and ignores the rest of a field after %00.
-func sqliteURIField(field string) string {
-	var decoded strings.Builder
-	for i := 0; i < len(field); i++ {
-		if field[i] == '%' && i+2 < len(field) {
-			if s, err := url.PathUnescape(field[i : i+3]); err == nil {
-				if s[0] == 0 {
-					break
-				}
-				decoded.WriteByte(s[0])
-				i += 2
-				continue
-			}
-		}
-		decoded.WriteByte(field[i])
-	}
-	return decoded.String()
+// The first connection uses the original URI. Once SQLite has selected the
+// main file, later connections can use its absolute name with the same options.
+type fileConnector struct {
+	driver.Connector
+	pinned atomic.Pointer[driver.Connector]
 }
 
-// An explicit VFS owns its filename namespace. The default VFS resolves
-// relative disk filenames against the process cwd on every pooled open.
-func anchorSQLiteDSN(dsn string) (string, error) {
-	path, query, _ := strings.Cut(strings.TrimPrefix(dsn, "file:"), "?")
-	if tail, ok := strings.CutPrefix(path, "//"); ok {
-		host, rest, found := strings.Cut(tail, "/")
-		if !found || (host != "" && host != "localhost") {
-			return dsn, nil
-		}
-		path = "/" + rest
+func (c *fileConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	if next := c.pinned.Load(); next != nil {
+		return (*next).Connect(ctx)
 	}
-	name := sqliteURIField(path)
-	// SQLite's Windows VFS drops the URI slash before a drive letter.
-	// /C:name then follows drive C's current directory, unlike /C:/name.
-	if runtime.GOOS == "windows" && len(name) >= 3 && name[0] == '/' && name[2] == ':' &&
-		(('A' <= name[1] && name[1] <= 'Z') || ('a' <= name[1] && name[1] <= 'z')) {
-		name = name[1:]
+	return c.Connector.Connect(ctx)
+}
+
+func openDB(ctx context.Context, path, dsn string) (*sql.DB, error) {
+	if !strings.HasPrefix(path, "file:") {
+		return sql.Open("sqlite", dsn)
 	}
-	if name == "" || name == ":memory:" || filepath.IsAbs(name) {
-		return dsn, nil
+	_, query, _ := strings.Cut(dsn, "?")
+	options, err := url.ParseQuery(query)
+	if err != nil {
+		return nil, err
 	}
-	var mode, vfs string
-	for option := range strings.SplitSeq(query, "&") {
-		key, value, _ := strings.Cut(option, "=")
-		switch sqliteURIField(key) {
-		case "mode":
-			mode = sqliteURIField(value)
-		case "vfs":
-			vfs = sqliteURIField(value)
+	for option, values := range options {
+		// SQLite stops decoding an option name or value at an escaped NUL.
+		key, _, _ := strings.Cut(option, "\x00")
+		if key == "vfs" {
+			for _, value := range values {
+				if name, _, _ := strings.Cut(value, "\x00"); name != "" {
+					// A caller-selected VFS owns its filename namespace.
+					return sql.Open("sqlite", dsn)
+				}
+			}
 		}
 	}
-	if mode == "memory" || vfs != "" {
-		return dsn, nil
+	base, err := sqlite.NewConnector(dsn)
+	if err != nil {
+		return nil, err
 	}
-	absolute, err := absoluteDBPath(name)
+	connector := &fileConnector{Connector: base}
+	db := sql.OpenDB(connector)
+	name, err := mainDatabaseFile(ctx, db)
+	if err == nil && name != "" {
+		if !filepath.IsAbs(name) {
+			err = fmt.Errorf("SQLite reported a relative main database filename %q", name)
+		} else {
+			var next driver.Connector
+			next, err = sqlite.NewConnector(fileDSN(name, query))
+			if err == nil {
+				connector.pinned.Store(&next)
+			}
+		}
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func mainDatabaseFile(ctx context.Context, db *sql.DB) (string, error) {
+	rows, err := db.QueryContext(ctx, "pragma database_list")
 	if err != nil {
 		return "", err
 	}
-	return fileDSN(absolute, query), nil
-}
-
-func openDB(path, dsn string) (*sql.DB, error) {
-	if strings.HasPrefix(path, "file:") {
-		anchored, err := anchorSQLiteDSN(dsn)
-		if err != nil {
-			return nil, err
+	defer rows.Close()
+	for rows.Next() {
+		var seq int
+		var database, filename string
+		if err := rows.Scan(&seq, &database, &filename); err != nil {
+			return "", err
 		}
-		dsn = anchored
+		if database == "main" {
+			return filename, nil
+		}
 	}
-	return sql.Open("sqlite", dsn)
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	return "", errors.New("SQLite did not report the main database")
 }
 
 func writeDSN(path string) string {

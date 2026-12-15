@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Keep pooled SQLite connections on the selected archive when a relative file URI is opened and the process changes working directory, including drive-relative file URIs on Windows.
+- Keep pooled SQLite connections on the selected archive when a relative file URI is opened and the process changes working directory, including drive-relative file URIs and configured SQLite data directories on Windows.
 
 - Report errors closing the compressed SQLite bundle before hashing or returning staged parts.
 

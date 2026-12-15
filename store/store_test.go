@@ -777,33 +777,89 @@ func TestRelativeFileURIKeepsDatabaseAcrossConnections(t *testing.T) {
 	}
 }
 
-func TestAnchorSQLiteDSNPreservesFileURISemantics(t *testing.T) {
+func TestFileURIKeepsSQLiteFilenameEscaping(t *testing.T) {
 	t.Chdir(t.TempDir())
-	for _, uri := range []string{
-		"file:?cache=private", "file::memory:?cache=shared", "file:%3Amemory%3A?cache=shared",
-		"file:shared?mode=memory&cache=shared", "file:shared?%6dode=%6demory%00suffix",
-		"file://localhost/C:/root.db?mode=ro", "file:%2FC%3A/absolute.db?mode=ro",
-		"file://invalid.example/path?mode=ro",
-		"file:symbol?vfs=custom", "file:%00ignored?cache=private",
-	} {
-		if got, err := anchorSQLiteDSN(uri); err != nil || got != uri {
-			t.Errorf("anchor %q = %q, %v", uri, got, err)
-		}
-	}
 	for _, tc := range []struct{ raw, name string }{
 		{"encoded%23%25.db", "encoded#%.db"},
 		{"malformed%zz.db", "malformed%zz.db"},
 		{"plus+database", "plus+database"},
 		{"name%00ignored", "name"},
 	} {
-		const options = "mode=rw&_pragma=cache_size(139)"
-		abs, err := absoluteDBPath(tc.name)
+		st, err := Open(t.Context(), Options{Path: "file:" + tc.raw, SchemaVersion: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := anchorSQLiteDSN("file:" + tc.raw + "?" + options)
-		if err != nil || got != fileDSN(abs, options) {
-			t.Errorf("anchored %q = %q, %v; want %q", tc.raw, got, err, fileDSN(abs, options))
+		st.DB().SetMaxIdleConns(0)
+		got, err := st.SchemaVersion(t.Context())
+		st.Close()
+		if err != nil || got != 1 {
+			t.Fatalf("reopened %q = %d, %v", tc.raw, got, err)
+		}
+		if _, err := os.Stat(tc.name); err != nil {
+			t.Errorf("expected SQLite filename %q: %v", tc.name, err)
+		}
+	}
+}
+
+func TestFileURIKeepsWindowsSQLiteDataDirectory(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows SQLite VFS")
+	}
+	// This pragma is global to SQLite. Isolate it from every other test.
+	const child = "CRAWLKIT_TEST_SQLITE_DATA_DIRECTORY"
+	if os.Getenv(child) != "1" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestFileURIKeepsWindowsSQLiteDataDirectory$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("Windows data directory: %v\n%s", err, output)
+		}
+		return
+	}
+	ctx := t.Context()
+	data, cwd := t.TempDir(), t.TempDir()
+	for i, dir := range []string{data, cwd} {
+		st, err := Open(ctx, Options{Path: filepath.Join(dir, "records.db"), SchemaVersion: i + 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(cwd)
+	control, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	setDataDir := func(dir string) {
+		t.Helper()
+		if _, err := control.ExecContext(ctx, "pragma data_store_directory = '"+strings.ReplaceAll(dir, "'", "''")+"'"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const uri = "file:records.db?cache=private"
+	for _, open := range []func() (*Store, error){
+		func() (*Store, error) { return Open(ctx, Options{Path: uri}) },
+		func() (*Store, error) { return OpenReadOnly(ctx, uri) },
+	} {
+		setDataDir(data)
+		st, err := open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, reopen := range []bool{false, true} {
+			if reopen {
+				setDataDir(cwd)
+				st.DB().SetMaxIdleConns(0)
+			}
+			got, err := st.SchemaVersion(ctx)
+			if err != nil || got != 1 {
+				t.Errorf("reopen=%v, database version = %d, %v; want 1", reopen, got, err)
+			}
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
