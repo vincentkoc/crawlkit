@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check the current spelling of existing Windows restore destinations after a case-only rename.
+
 - Stop a backup restore when the destination filesystem resolves a requested name to a differently named entry, preserving files that would otherwise be overwritten. Restore also rejects ambiguous Win32 path components before creating them.
 
 - Restore backup files into the selected POSIX destination when its path contains a symlink followed by a parent component.
