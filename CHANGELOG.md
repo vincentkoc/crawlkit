@@ -26,7 +26,7 @@
 
 - Use the selected POSIX archive directory consistently for backup manifests, writer locks, encrypted objects and stale-shard cleanup.
 
-- Support long file and SQLite capture names when their final filenames fit the filesystem.
+- Support long file and SQLite capture names, including main-only SQLite captures at the filesystem’s filename limit.
 
 - Restore the original directory-entry spelling when a SQLite bundle replacement rolls back on a case-insensitive or normalizing filesystem. Replacing an existing bundle requires listing the destination directory.
 
