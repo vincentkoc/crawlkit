@@ -141,12 +141,23 @@ func PullCurrent(ctx context.Context, opts Options) error {
 	if !localExists {
 		return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch, "origin/"+opts.Branch)
 	}
+	var trackedRemote string
+	if !remoteExists {
+		trackedRemote, err = output(ctx, opts.RepoPath, opts.Git, "config", "--get", "branch."+opts.Branch+".remote")
+		if err != nil {
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+				return fmt.Errorf("read tracking remote: %w\n%s", err, strings.TrimSpace(trackedRemote))
+			}
+			// git config --get returns status 1 when the key is absent.
+			trackedRemote = ""
+		}
+	}
 	if err := run(ctx, opts.RepoPath, opts.Git, "checkout", opts.Branch); err != nil {
 		return err
 	}
 	if !remoteExists {
-		trackedRemote, err := output(ctx, opts.RepoPath, opts.Git, "config", "--get", "branch."+opts.Branch+".remote")
-		if err == nil && strings.TrimSpace(trackedRemote) == "origin" {
+		if strings.TrimSpace(trackedRemote) == "origin" {
 			return fmt.Errorf("tracked remote branch origin/%s is missing", opts.Branch)
 		}
 		return nil

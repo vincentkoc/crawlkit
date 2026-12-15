@@ -145,3 +145,54 @@ exec git "$@"
 		})
 	}
 }
+
+func TestPullCurrentReportsTrackingLookupFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX Git wrapper")
+	}
+	ctx := t.Context()
+	root := t.TempDir()
+	remote := filepath.Join(root, "origin.git")
+	if err := run(ctx, root, "git", "init", "--bare", remote); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{RepoPath: filepath.Join(root, "local"), Branch: "private"}
+	if err := EnsureRepo(ctx, opts); err != nil {
+		t.Fatal(err)
+	}
+	writeTestCommit(t, ctx, opts, "local", "unpublished", "local")
+	if err := run(ctx, opts.RepoPath, "git", "remote", "add", "origin", remote); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(ctx, opts.RepoPath, "git", "checkout", "-b", "other"); err != nil {
+		t.Fatal(err)
+	}
+	opts.Git = filepath.Join(root, "git-wrapper")
+	script := `#!/bin/sh
+if [ "$1" = config ]; then
+	for arg do
+		if [ "$arg" != branch.private.remote ]; then continue; fi
+		if [ -n "$CRAWLKIT_TEST_TRACKING_STARTED" ]; then
+			: > "$CRAWLKIT_TEST_TRACKING_STARTED"
+			exec sleep 30
+		fi
+		exit 42
+	done
+fi
+exec git "$@"
+`
+	if err := os.WriteFile(opts.Git, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CRAWLKIT_TEST_TRACKING_STARTED", "")
+	var failure *exec.ExitError
+	if err := PullCurrent(ctx, opts); !errors.As(err, &failure) || failure.ExitCode() != 42 {
+		t.Errorf("tracking lookup error = %v, want exit 42", err)
+	}
+	marker := filepath.Join(root, "started")
+	t.Setenv("CRAWLKIT_TEST_TRACKING_STARTED", marker)
+	checkLookupCancellation(t, marker, func(ctx context.Context) error { return PullCurrent(ctx, opts) })
+	if branch, err := output(ctx, opts.RepoPath, "git", "symbolic-ref", "HEAD"); err != nil || strings.TrimSpace(branch) != "refs/heads/other" {
+		t.Fatalf("branch after failed lookup = %q, %v", branch, err)
+	}
+}
