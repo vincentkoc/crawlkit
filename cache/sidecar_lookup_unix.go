@@ -10,7 +10,7 @@ import (
 
 // fstatat resolves just the leaf. A search descriptor does not require
 // directory-list permission. Older kernels may support only the read open.
-func missingSidecarEntry(dir, leaf string) bool {
+func missingSidecarEntry(dir, leaf, _ string) bool {
 	fd, err := unix.Open(dir, directorySearchFlag|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err == unix.EINVAL || err == unix.ENOTSUP {
 		fd, err = unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)

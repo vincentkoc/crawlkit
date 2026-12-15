@@ -140,7 +140,7 @@ func publishSQLiteBundle(staged, previous, target string, copied map[string]bool
 	var old, published []string
 	for _, suffix := range suffixes {
 		info, err := os.Lstat(target + suffix)
-		if errors.Is(err, os.ErrNotExist) || (suffix != "" && absentLongSidecar(target+suffix, err)) {
+		if errors.Is(err, os.ErrNotExist) || (suffix != "" && absentLongSidecar(target+suffix, err, filepath.Dir(filepath.Dir(staged)))) {
 			continue
 		}
 		if err != nil {
@@ -281,7 +281,7 @@ func validateSQLitePath(path string) error {
 
 // Confirm a failed optional lookup relative to its directory. A long full
 // pathname alone does not establish that a WAL or SHM entry is absent.
-func absentLongSidecar(path string, lookupErr error) bool {
+func absentLongSidecar(path string, lookupErr error, stage string) bool {
 	if exceedsSidecarComponentLimit(path, lookupErr) {
 		return true
 	}
@@ -296,13 +296,13 @@ func absentLongSidecar(path string, lookupErr error) bool {
 	if dir == "" {
 		dir = "."
 	}
-	return missingSidecarEntry(dir, leaf)
+	return missingSidecarEntry(dir, leaf, stage)
 }
 
 func copyOptionalFile(source, target string, maxBytes int64, sidecar bool) (int64, bool, error) {
 	in, err := os.Open(source) // #nosec G304 -- caller explicitly selects the local SQLite source.
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) || (sidecar && absentLongSidecar(source, err)) {
+		if errors.Is(err, os.ErrNotExist) || (sidecar && absentLongSidecar(source, err, filepath.Dir(filepath.Dir(target)))) {
 			return 0, false, nil
 		}
 		return 0, false, fmt.Errorf("open sqlite snapshot source: %w", err)
