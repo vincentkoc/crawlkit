@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use the native Windows entry spelling during SQLite capture rollback when the destination directory cannot be listed. Report when the previous spelling could not be recovered.
+
 - Prune obsolete hard links to symlinks independently when an APFS backup uses an alternate spelling for the retained link.
 
 - Preserve the record directory when the reserved attachment directory links to one of its ancestors. Pruning beside an ordinary attachment directory also works from a working directory whose parent denies traversal.
