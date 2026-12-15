@@ -12,7 +12,7 @@ import (
 )
 
 func TestSnapshotSQLiteMainOnlyWithLongOptionalNames(t *testing.T) {
-	inputDir, dest := t.TempDir(), t.TempDir()
+	inputDir, dest := mainOnlyFixtureDirs(t)
 	var source, name string
 	for length := 255; length > 0; length-- {
 		name = strings.Repeat("x", length)

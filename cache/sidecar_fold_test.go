@@ -30,7 +30,7 @@ func TestOverlongASCIILeafRejectsUnicodeContractions(t *testing.T) {
 }
 
 func TestSQLiteMainOnlyAtLimitWithInternalSpace(t *testing.T) {
-	sourceDir, dest := t.TempDir(), t.TempDir()
+	sourceDir, dest := mainOnlyFixtureDirs(t)
 	name := strings.Repeat("x", 127) + " " + strings.Repeat("x", 127)
 	source := filepath.Join(sourceDir, name)
 	writeFile(t, source, "main")
