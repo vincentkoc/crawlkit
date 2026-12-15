@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve an existing TOML configuration when a replacement write fails before writing any bytes.
+
 - Open and create POSIX mirrors in the selected directory when a symlink precedes a parent path component.
 
 - Keep mirrors local-only when a differently named remote contains the word origin after a Unicode space.

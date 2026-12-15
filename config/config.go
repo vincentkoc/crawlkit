@@ -306,7 +306,7 @@ func WriteTOML(path string, src any, perm os.FileMode) error {
 	if perm == 0 {
 		perm = 0o600
 	}
-	// Apply permissions before truncation so replacement secrets are never
+	// Apply permissions before writing so replacement secrets are never
 	// written using a pre-existing file's more permissive mode.
 	file, err := os.OpenFile(resolved, os.O_WRONLY|os.O_CREATE|configWriteFlags, perm)
 	if err != nil {
@@ -323,10 +323,12 @@ func WriteTOML(path string, src any, perm os.FileMode) error {
 	if err := file.Chmod(perm); err != nil {
 		return err
 	}
-	if err := file.Truncate(0); err != nil {
+	// Keep the old contents if the replacement cannot write its first byte.
+	// Shorter successful writes still need to remove the old suffix.
+	if _, err := file.Write(data); err != nil {
 		return err
 	}
-	if _, err := file.Write(data); err != nil {
+	if err := file.Truncate(int64(len(data))); err != nil {
 		return err
 	}
 	return file.Close()
