@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve owner access to stable cache copies when the process umask masks owner permissions.
+
 - Identify the last file that changed when a stable multi-file cache copy exhausts its retries.
 
 - Collect backup files from the selected POSIX source directory when a symlink precedes a parent component.
