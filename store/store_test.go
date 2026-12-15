@@ -864,6 +864,66 @@ func TestFileURIKeepsWindowsSQLiteDataDirectory(t *testing.T) {
 	}
 }
 
+func TestFileURIOpensWithoutDatabaseListAccess(t *testing.T) {
+	// Registration is process-wide and has no removal API.
+	const child = "CRAWLKIT_TEST_SQLITE_URI_AUTHORIZER"
+	if os.Getenv(child) != "1" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestFileURIOpensWithoutDatabaseListAccess$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("restricted URI: %v\n%s", err, output)
+		}
+		return
+	}
+	t.Chdir(t.TempDir())
+	ctx := t.Context()
+	st, err := Open(ctx, Options{Path: "archive.db", SchemaVersion: 17})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sqlite.RegisterConnectionHook(func(conn sqlite.ExecQuerierContext, _ string) error {
+		return conn.(sqlite.AuthorizerRegisterer).RegisterAuthorizer(func(action sqlite.AuthorizerActionCode, name, _, _, _ string) sqlite.AuthorizerReturnCode {
+			if action == sqlite.AuthPragma && strings.EqualFold(name, "database_list") {
+				return sqlite.AuthorizerDeny
+			}
+			return sqlite.AuthorizerOK
+		})
+	})
+	full, err := filepath.Abs("archive.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	uris := []string{fileDSN(full, "cache=private")}
+	if runtime.GOOS != "windows" {
+		uris = append(uris, "file:archive.db?cache=private")
+	}
+	for _, uri := range uris {
+		for _, open := range []func() (*Store, error){
+			func() (*Store, error) { return Open(ctx, Options{Path: uri}) },
+			func() (*Store, error) { return OpenReadOnly(ctx, uri) },
+		} {
+			db, err := open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := db.SchemaVersion(ctx)
+			db.Close()
+			if err != nil || got != 17 {
+				t.Fatalf("schema version = %d, %v; want 17", got, err)
+			}
+		}
+	}
+	for _, uri := range []string{"file:shared?mode=memory&cache=shared", "file:%3Amemory%3A?cache=shared"} {
+		db, err := Open(ctx, Options{Path: uri})
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+	}
+}
 func TestExplicitFileURIRejectsLiteralNULBeforeOpening(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const uri = "file:prefix\x00ignored?cache=private"

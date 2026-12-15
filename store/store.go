@@ -425,34 +425,100 @@ func (c *fileConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	return c.Connector.Connect(ctx)
 }
 
+// SQLite accepts literal percent signs in filenames, decodes valid escapes,
+// and stops a field at %00. Keep the original query for the driver.
+func sqliteURIField(s string) string {
+	if !strings.Contains(s, "%") {
+		return s
+	}
+	var field strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			if b, err := url.PathUnescape(s[i : i+3]); err == nil {
+				if b[0] == 0 {
+					break
+				}
+				field.WriteByte(b[0])
+				i += 2
+				continue
+			}
+		}
+		field.WriteByte(s[i])
+	}
+	return field.String()
+}
+
+// Return the relative filename only when the default filesystem resolves it.
+func relativeURIName(path, query string) string {
+	if tail, ok := strings.CutPrefix(path, "//"); ok {
+		host, rest, found := strings.Cut(tail, "/")
+		if !found || host != "" && host != "localhost" {
+			return ""
+		}
+		path = "/" + rest
+	}
+	name := sqliteURIField(path)
+	if name == "" || name == ":memory:" || filepath.IsAbs(name) {
+		return ""
+	}
+	if runtime.GOOS == "windows" && name[0] == '/' && filepath.IsAbs(name[1:]) {
+		return ""
+	}
+	var mode string
+	for raw := range strings.SplitSeq(query, "&") {
+		option, value, _ := strings.Cut(raw, "=")
+		switch sqliteURIField(option) {
+		case "vfs":
+			if sqliteURIField(value) != "" {
+				return ""
+			}
+		case "mode":
+			mode = sqliteURIField(value)
+		}
+	}
+	if mode == "memory" {
+		return ""
+	}
+	return name
+}
+
 func openDB(ctx context.Context, path, dsn string) (*sql.DB, error) {
 	if !strings.HasPrefix(path, "file:") {
 		return sql.Open("sqlite", dsn)
 	}
-	_, query, _ := strings.Cut(dsn, "?")
-	options, err := url.ParseQuery(query)
-	if err != nil {
-		return nil, err
+	rawName, query, _ := strings.Cut(strings.TrimPrefix(dsn, "file:"), "?")
+	name := relativeURIName(rawName, query)
+	if name == "" {
+		return sql.Open("sqlite", dsn)
 	}
-	for option, values := range options {
-		// SQLite stops decoding an option name or value at an escaped NUL.
-		key, _, _ := strings.Cut(option, "\x00")
-		if key == "vfs" {
-			for _, value := range values {
-				if name, _, _ := strings.Cut(value, "\x00"); name != "" {
-					// A caller-selected VFS owns its filename namespace.
-					return sql.Open("sqlite", dsn)
-				}
-			}
+	if runtime.GOOS != "windows" {
+		cwd, err := syscall.Getwd()
+		if err != nil {
+			return nil, fmt.Errorf("resolve sqlite working directory: %w", err)
 		}
+		return sql.Open("sqlite", fileDSN(strings.TrimSuffix(cwd, "/")+"/"+name, query))
 	}
+	// Windows treats a rooted name or a drive spelling as a Win32 path,
+	// bypassing the SQLite data directory even when the name is drive-relative.
+	if os.IsPathSeparator(name[0]) || filepath.VolumeName(name) != "" {
+		if name[0] == '/' && len(name) >= 3 && name[2] == ':' && len(filepath.VolumeName(name[1:])) == 2 {
+			name = name[1:]
+		}
+		full, err := filepath.Abs(name)
+		if err != nil {
+			return nil, err
+		}
+		return sql.Open("sqlite", fileDSN(full, query))
+	}
+	// Windows may resolve a relative filename under SQLite's configured
+	// data directory. Bind the pool to the filename the VFS selected.
 	base, err := sqlite.NewConnector(dsn)
 	if err != nil {
 		return nil, err
 	}
 	connector := &fileConnector{Connector: base}
 	db := sql.OpenDB(connector)
-	name, err := mainDatabaseFile(ctx, db)
+	name, err = mainDatabaseFile(ctx, db)
 	if err == nil && name != "" {
 		if !filepath.IsAbs(name) {
 			err = fmt.Errorf("SQLite reported a relative main database filename %q", name)

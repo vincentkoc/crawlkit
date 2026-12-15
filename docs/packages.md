@@ -16,8 +16,10 @@ follow the selected path even when `link` is a symlink.
 `store.Open` and `store.OpenReadOnly` preserve literal filesystem paths,
 including whitespace. On Windows, plain filesystem path components ending in
 spaces or dots are rejected before access. Explicit `file:` SQLite URIs retain
-their caller-provided parameters. For disk URIs using the default VFS, pooled
-connections reuse the main filename SQLite reports on the first open. Named
+their caller-provided parameters. For relative disk URIs using the default
+VFS, pooled connections keep the initially selected archive. On Windows,
+opening a bare relative disk URI reads `PRAGMA database_list` to respect SQLite’s
+configured data directory. Named
 memory databases keep their shared names and an explicitly selected VFS
 retains its own filename semantics.
 New ordinary databases use mode `0600` on POSIX and inherit directory ACLs on
