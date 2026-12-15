@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Check the current spelling of existing Windows restore destinations after a case-only rename.
+- Check the current spelling of existing Windows restore destinations after a case-only rename and permit restores into newly created children when listing the parent is denied.
 
 - Stop a backup restore when the destination filesystem resolves a requested name to a differently named entry, preserving files that would otherwise be overwritten. Restore also rejects ambiguous Win32 path components before creating them.
 
