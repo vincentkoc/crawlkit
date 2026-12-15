@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Keep file captures in the selected cache directory when its POSIX path traverses a symlink before a parent component.
+- Keep file captures and SQLite bundles in the selected directory when its POSIX path traverses a symlink before a parent component.
 
 - Resolve mirror history and write tags in the requested repository when a calling Git hook supplies its own repository and index paths.
 
