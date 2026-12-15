@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -31,5 +32,15 @@ func absentLongSidecar(path string, lookupErr error) bool {
 	defer unix.Close(fd)
 	var info unix.Stat_t
 	err = unix.Fstatat(fd, leaf, &info, unix.AT_SYMLINK_NOFOLLOW)
-	return errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENAMETOOLONG)
+	if err != unix.ENAMETOOLONG {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	// A shorter Unicode spelling may still name a live WAL on a
+	// normalization-insensitive filesystem. Preserve the lookup error.
+	for i := range len(leaf) {
+		if leaf[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
