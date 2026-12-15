@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Report tracking configuration errors before switching branches during mirror pull.
+- Report tracking configuration errors before switching branches during mirror pull and preserve exact tracking remote names.
 
 - Preserve local commits when Git branch lookup fails during mirror pull.
 

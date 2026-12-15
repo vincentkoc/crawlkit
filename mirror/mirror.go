@@ -143,7 +143,7 @@ func PullCurrent(ctx context.Context, opts Options) error {
 	}
 	var trackedRemote string
 	if !remoteExists {
-		trackedRemote, err = output(ctx, opts.RepoPath, opts.Git, "config", "--get", "branch."+opts.Branch+".remote")
+		trackedRemote, err = output(ctx, opts.RepoPath, opts.Git, "config", "--null", "--get", "branch."+opts.Branch+".remote")
 		if err != nil {
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
@@ -157,7 +157,7 @@ func PullCurrent(ctx context.Context, opts Options) error {
 		return err
 	}
 	if !remoteExists {
-		if strings.TrimSpace(trackedRemote) == "origin" {
+		if trackedRemote == "origin\x00" {
 			return fmt.Errorf("tracked remote branch origin/%s is missing", opts.Branch)
 		}
 		return nil
