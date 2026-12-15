@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Stop a backup restore when the destination filesystem resolves a requested name to a differently named entry, preserving files that would otherwise be overwritten.
+
 - Restore backup files into the selected POSIX destination when its path contains a symlink followed by a parent component.
 
 - Collect backup files from the selected POSIX source directory when a symlink precedes a parent component.
