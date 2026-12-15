@@ -32,7 +32,7 @@ func missingSidecarEntry(dir, leaf string) bool {
 // folds, including ff in ffi and ffl. Keep the table checked against x/text.
 func unshortenableASCII(leaf string) bool {
 	for i := range len(leaf) {
-		if leaf[i] < '!' || leaf[i] > '~' {
+		if leaf[i] < ' ' || leaf[i] > '~' {
 			return false
 		}
 	}
