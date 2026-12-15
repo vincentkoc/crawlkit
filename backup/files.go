@@ -21,8 +21,8 @@ import (
 	"unicode/utf8"
 
 	"filippo.io/age"
-	"golang.org/x/text/unicode/norm"
 	"github.com/openclaw/crawlkit/internal/pathjoin"
+	"golang.org/x/text/unicode/norm"
 )
 
 type File struct {
@@ -737,6 +737,15 @@ func (d *restoreDirectory) checkName(parent, name string) error {
 	}
 	if !listing.names[name] && !listing.complete {
 		entries, err := os.ReadDir(parent)
+		if errors.Is(err, os.ErrPermission) {
+			// Some volumes expose the selected entry's name without a listing.
+			if stored, ok := pathjoin.StoredEntryName(path); ok {
+				if stored != name {
+					return fmt.Errorf("restore path aliases a different directory entry: %s", path)
+				}
+				return nil
+			}
+		}
 		if err != nil {
 			return err
 		}
