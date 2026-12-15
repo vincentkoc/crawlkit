@@ -28,7 +28,7 @@
 
 - Support long file and SQLite capture names, including main-only SQLite captures at the filesystem’s filename limit.
 
-- Restore the original directory-entry spelling when a SQLite bundle replacement rolls back on a case-insensitive or normalizing filesystem. Replacing an existing bundle requires listing the destination directory.
+- Restore the original directory-entry spelling when a SQLite bundle replacement rolls back on a case-insensitive or normalizing filesystem. With an unreadable destination directory, use the stored name on macOS and report any unavailable spelling during recovery.
 
 - Keep file captures, stable copies and SQLite bundles in the selected directory when its POSIX path traverses a symlink before a parent component.
 
