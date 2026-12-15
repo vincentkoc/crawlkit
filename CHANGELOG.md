@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Report cancellation and Git lookup failures during write sync before an archive branch can be mistaken for a local-only branch.
+
 - Identify the last file that changed when a stable multi-file cache copy exhausts its retries.
 
 - Open and create POSIX mirrors in the selected directory when a symlink precedes a parent path component.
