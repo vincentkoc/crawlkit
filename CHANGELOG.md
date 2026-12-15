@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Capture a Windows SQLite main file at the filename limit when its optional WAL and SHM names exceed the volume’s component limit.
+
 - Clean up SQLite capture staging in a write/search-only destination after publication or a failed copy.
 
 - Report errors reading the selected branch's tracking configuration during mirror pull and preserve exact remote names.
