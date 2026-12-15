@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bind relative SQLite database paths to the physical Windows directory when the working directory is a junction. Reject resolved targets whose trailing spaces or dots would redirect SQLite to a neighboring file.
+
 - Capture SQLite bundles whose member names fit the filesystem but leave no room for a staging suffix.
 
 - Distinguish folded spellings of independent SQLite directory links on APFS.
