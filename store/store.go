@@ -57,7 +57,7 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", writeDSN(path))
+	db, err := openDB(path, writeDSN(path))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
@@ -112,7 +112,7 @@ func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", readOnlyDSN(resolved))
+	db, err := openDB(resolved, readOnlyDSN(resolved))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite readonly: %w", err)
 	}
@@ -335,6 +335,9 @@ func validatePath(path string) error {
 	if path == "" {
 		return errors.New("sqlite path is required")
 	}
+	if strings.IndexByte(path, 0) >= 0 {
+		return errors.New("sqlite path contains a NUL byte")
+	}
 	if runtime.GOOS == "windows" && path != ":memory:" && !strings.HasPrefix(path, "file:") {
 		if volume := filepath.VolumeName(path); len(volume) == 2 && volume[1] == ':' {
 			path = path[2:]
@@ -360,6 +363,10 @@ func resolveDBPath(path string) (string, error) {
 	if _, leaf := filepath.Split(path); leaf == "" || leaf == "." || leaf == ".." {
 		return "", errors.New("sqlite filesystem path must end in a filename")
 	}
+	return absoluteDBPath(path)
+}
+
+func absoluteDBPath(path string) (string, error) {
 	if filepath.IsAbs(path) {
 		return path, nil
 	}
@@ -406,6 +413,65 @@ func pinRelativeDBPath(original, resolved string) (string, error) {
 	return target, nil
 }
 
+// Keep the URI options byte-for-byte. SQLite decodes valid percent escapes,
+// leaves malformed escapes literal, and ignores the rest of a field after %00.
+func sqliteURIField(field string) string {
+	var decoded strings.Builder
+	for i := 0; i < len(field); i++ {
+		if field[i] == '%' && i+2 < len(field) {
+			if s, err := url.PathUnescape(field[i : i+3]); err == nil {
+				if s[0] == 0 {
+					break
+				}
+				decoded.WriteByte(s[0])
+				i += 2
+				continue
+			}
+		}
+		decoded.WriteByte(field[i])
+	}
+	return decoded.String()
+}
+
+// An explicit VFS owns its filename namespace. The default VFS resolves
+// relative disk filenames against the process cwd on every pooled open.
+func anchorSQLiteDSN(dsn string) (string, error) {
+	path, query, _ := strings.Cut(strings.TrimPrefix(dsn, "file:"), "?")
+	name := sqliteURIField(path)
+	if name == "" || name == ":memory:" || strings.HasPrefix(name, "/") || filepath.IsAbs(name) {
+		return dsn, nil
+	}
+	var mode, vfs string
+	for option := range strings.SplitSeq(query, "&") {
+		key, value, _ := strings.Cut(option, "=")
+		switch sqliteURIField(key) {
+		case "mode":
+			mode = sqliteURIField(value)
+		case "vfs":
+			vfs = sqliteURIField(value)
+		}
+	}
+	if mode == "memory" || vfs != "" {
+		return dsn, nil
+	}
+	absolute, err := absoluteDBPath(name)
+	if err != nil {
+		return "", err
+	}
+	return fileDSN(absolute, query), nil
+}
+
+func openDB(path, dsn string) (*sql.DB, error) {
+	if strings.HasPrefix(path, "file:") {
+		anchored, err := anchorSQLiteDSN(dsn)
+		if err != nil {
+			return nil, err
+		}
+		dsn = anchored
+	}
+	return sql.Open("sqlite", dsn)
+}
+
 func writeDSN(path string) string {
 	return dsn(path, "_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(268435456)&_pragma=busy_timeout(5000)")
 }
@@ -427,6 +493,10 @@ func dsn(path, pragmas string) string {
 		}
 		return path + sep + pragmas
 	}
+	return fileDSN(path, pragmas)
+}
+
+func fileDSN(path, pragmas string) string {
 	if runtime.GOOS == "windows" {
 		path = filepath.ToSlash(path)
 		if filepath.VolumeName(path) != "" && !strings.HasPrefix(path, "/") {

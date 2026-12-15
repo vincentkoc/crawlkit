@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep pooled SQLite connections on the selected archive when a relative file URI is opened and the process changes working directory.
+
 - Report errors closing the compressed SQLite bundle before hashing or returning staged parts.
 
 - Keep staged SQLite bundles and their parts readable by the owner under restrictive process umasks.

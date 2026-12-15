@@ -713,6 +713,106 @@ func TestSchemaVersionUsesMainDatabase(t *testing.T) {
 	}
 }
 
+func TestRelativeFileURIKeepsDatabaseAcrossConnections(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	ctx := t.Context()
+	const leaf = "records #100%.db"
+	for i, dir := range []string{first, second} {
+		st, err := Open(ctx, Options{Path: filepath.Join(dir, leaf), SchemaVersion: i + 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(first)
+	const uri = "file:records%20%23100%25.db?cache=private&_pragma=cache_size(139)#archive"
+	writable, err := Open(ctx, Options{Path: uri, MaxOpenConns: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writable.Close()
+	held, err := writable.DB().Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	reader, err := OpenReadOnly(ctx, uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	reader.DB().SetMaxIdleConns(0)
+	t.Chdir(second)
+	for _, st := range []*Store{writable, reader} {
+		if st.Path() != uri {
+			t.Errorf("Path() = %q, want original URI", st.Path())
+		}
+		result, err := st.Query(ctx, "select version from main.schema_migrations")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := result.Rows[0][0]; got != int64(1) {
+			t.Errorf("new connection read version %v, want 1", got)
+		}
+		var cacheSize int
+		if err := st.DB().QueryRowContext(ctx, "pragma cache_size").Scan(&cacheSize); err != nil || cacheSize != 139 {
+			t.Errorf("cache size = %d, %v; want 139", cacheSize, err)
+		}
+	}
+}
+
+func TestAnchorSQLiteDSNPreservesFileURISemantics(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, uri := range []string{
+		"file:?cache=private", "file::memory:?cache=shared", "file:%3Amemory%3A?cache=shared",
+		"file:shared?mode=memory&cache=shared", "file:shared?%6dode=%6demory%00suffix",
+		"file://localhost/root.db?mode=ro", "file:%2Fabsolute.db?mode=ro",
+		"file:symbol?vfs=custom", "file:%00ignored?cache=private",
+	} {
+		if got, err := anchorSQLiteDSN(uri); err != nil || got != uri {
+			t.Errorf("anchor %q = %q, %v", uri, got, err)
+		}
+	}
+	for _, tc := range []struct{ raw, name string }{
+		{"encoded%23%25.db", "encoded#%.db"},
+		{"malformed%zz.db", "malformed%zz.db"},
+		{"plus+database", "plus+database"},
+		{"name%00ignored", "name"},
+	} {
+		const options = "mode=rw&_pragma=cache_size(139)"
+		abs, err := absoluteDBPath(tc.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := anchorSQLiteDSN("file:" + tc.raw + "?" + options)
+		if err != nil || got != fileDSN(abs, options) {
+			t.Errorf("anchored %q = %q, %v; want %q", tc.raw, got, err, fileDSN(abs, options))
+		}
+	}
+}
+
+func TestExplicitFileURIRejectsLiteralNULBeforeOpening(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const uri = "file:prefix\x00ignored?cache=private"
+	for _, open := range []func() (*Store, error){
+		func() (*Store, error) { return Open(t.Context(), Options{Path: uri}) },
+		func() (*Store, error) { return OpenReadOnly(t.Context(), uri) },
+	} {
+		st, err := open()
+		if st != nil {
+			st.Close()
+		}
+		if err == nil {
+			t.Fatal("accepted a NUL in the SQLite URI")
+		}
+	}
+	if _, err := os.Stat("prefix"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected truncated filename: %v", err)
+	}
+}
+
 func TestRelativePathsSelectOneDatabaseAcrossConnections(t *testing.T) {
 	root := t.TempDir()
 	other := t.TempDir()
