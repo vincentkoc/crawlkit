@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Pin checkout and rebase to the fetched archive commit when tags resemble branch or remote-tracking references. Respect Git’s branch tracking policy when creating the local branch.
+- Pin checkout and rebase to the fetched archive commit when tags resemble branch or remote-tracking references. Preserve custom fetch mappings and Git’s branch tracking policy on both files and reftable repositories.
 
 - Keep mirrors local-only when a differently named remote contains the word origin after a Unicode space.
 

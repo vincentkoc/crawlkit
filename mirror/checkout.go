@@ -1,0 +1,130 @@
+package mirror
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Git decides upstreams from ordered fetch refspecs and branch.autoSetupMerge.
+// Ask it in a disposable repository, so the real checkout can select the
+// verified commit even if the remote-tracking ref moves during checkout.
+func checkoutTracking(ctx context.Context, opts Options, ref, id string) ([]string, error) {
+	settings, err := output(ctx, opts.RepoPath, opts.Git, "config", "--null", "--get-regexp",
+		"^(remote\\..+\\.fetch|branch\\.autosetup(merge|rebase))$")
+	var exit *exec.ExitError
+	if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1) {
+		return nil, fmt.Errorf("read Git tracking configuration: %w", err)
+	}
+	var config []string
+	for entry := range strings.SplitSeq(settings, "\x00") {
+		if key, value, ok := strings.Cut(entry, "\n"); ok && key != "" {
+			config = append(config, "-c", key+"="+value)
+		}
+	}
+	format, err := output(ctx, opts.RepoPath, opts.Git, "rev-parse", "--show-object-format")
+	if err != nil {
+		return nil, err
+	}
+	objects, err := output(ctx, opts.RepoPath, opts.Git, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "crawlkit-tracking-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	probe := func(useObjects bool, args ...string) (string, error) {
+		cmd := gitCommand(ctx, opts.RepoPath, opts.Git, append([]string{"-C", dir}, args...)...)
+		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			return name == "GIT_CONFIG" || strings.HasPrefix(name, "GIT_CONFIG_")
+		})
+		cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+		if useObjects {
+			cmd.Env = append(cmd.Env, "GIT_OBJECT_DIRECTORY="+strings.TrimSuffix(objects, "\n"))
+		}
+		out, err := gitOutput(cmd)
+		if err != nil {
+			return "", fmt.Errorf("resolve archive branch tracking: %w: %s", err, strings.TrimSpace(out))
+		}
+		return out, nil
+	}
+	if _, err := probe(false, "init", "--bare", "--template=", "--object-format="+strings.TrimSpace(format)); err != nil {
+		return nil, err
+	}
+	if _, err := probe(true, "update-ref", ref, id); err != nil {
+		return nil, err
+	}
+	if _, err := probe(true, append(config, "branch", "--", opts.Branch, ref)...); err != nil {
+		return nil, err
+	}
+	// Read only the configuration written by the simulated branch creation.
+	// If Git elected to leave tracking alone, checkout must preserve any
+	// existing upstream configuration on the destination.
+	raw, err := probe(false, "config", "--local", "--null", "--list")
+	if err != nil {
+		return nil, err
+	}
+	var tracking []string
+	key := "branch." + opts.Branch + "."
+	for entry := range strings.SplitSeq(raw, "\x00") {
+		name, value, ok := strings.Cut(entry, "\n")
+		if ok && (name == key+"remote" || name == key+"merge") {
+			tracking = append(tracking, name[len(key):]+"="+value)
+		}
+	}
+	return tracking, nil
+}
+
+func checkoutFetched(ctx context.Context, opts Options, id string) (err error) {
+	ref := "refs/remotes/origin/" + opts.Branch
+	tracking, err := checkoutTracking(ctx, opts, ref, id)
+	if err != nil {
+		return err
+	}
+	// Verify the source and create the pin in a single transaction. Release
+	// the transaction before checkout needs to update the local branch.
+	input := "verify " + ref + "\x00" + id + "\x00"
+	args := []string{"checkout", "--no-track", "-B", opts.Branch, id}
+	if len(tracking) > 0 {
+		name := "crawlkit-checkout-" + rand.Text()
+		pin := "refs/heads/" + name
+		input += "create " + pin + "\x00" + id + "\x00"
+		args = []string{"-c", "core.warnAmbiguousRefs=false"}
+		for _, setting := range tracking {
+			args = append(args, "-c", "branch."+name+"."+setting)
+		}
+		args = append(args, "checkout", "--track=inherit", "-B", opts.Branch, pin)
+		// A committed reference-transaction hook can still be running when
+		// cancellation reaches Git. Check for our exact pin even on errors.
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			current, lookupErr := exactRef(cleanup, opts, pin)
+			if lookupErr != nil {
+				err = errors.Join(err, lookupErr)
+			} else if current == id {
+				if releaseErr := run(cleanup, opts.RepoPath, opts.Git, "update-ref", "--no-deref", "-d", pin, id); releaseErr != nil {
+					err = errors.Join(err, fmt.Errorf("release checkout ref: %w", releaseErr))
+				}
+			}
+		}()
+	}
+	cmd := gitCommand(ctx, opts.RepoPath, opts.Git, "update-ref", "--stdin", "-z")
+	cmd.Stdin = strings.NewReader(input)
+	var diagnostic bytes.Buffer
+	cmd.Stderr = &diagnostic
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("verify archive checkout: %w: %s", err, redactGitURLs(strings.TrimSpace(diagnostic.String())))
+	}
+	return run(ctx, opts.RepoPath, opts.Git, args...)
+}

@@ -3,7 +3,6 @@ package mirror
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/url"
@@ -14,7 +13,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"time"
 )
 
 type Options struct {
@@ -41,25 +39,6 @@ func exactRef(ctx context.Context, opts Options, ref string) (string, error) {
 		}
 	}
 	return "", nil
-}
-
-// Checking out an object ID alone loses Git's normal upstream setup. Expose
-// the fetched commit through a unique ref with a command-local fetch mapping,
-// so checkout can apply the user's branch tracking policy to that exact commit.
-func checkoutFetched(ctx context.Context, opts Options, id string) (err error) {
-	pin := "refs/crawlkit-checkout-" + rand.Text()
-	if err := run(ctx, opts.RepoPath, opts.Git, "update-ref", "--no-deref", pin, id, ""); err != nil {
-		return err
-	}
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		if releaseErr := run(cleanup, opts.RepoPath, opts.Git, "update-ref", "--no-deref", "-d", pin, id); releaseErr != nil {
-			err = errors.Join(err, fmt.Errorf("release checkout ref: %w", releaseErr))
-		}
-	}()
-	mapping := "remote.origin.fetch=+refs/heads/" + opts.Branch + ":" + pin
-	return run(ctx, opts.RepoPath, opts.Git, "-c", mapping, "checkout", "-B", opts.Branch, pin)
 }
 
 func EnsureRepo(ctx context.Context, opts Options) error {
@@ -560,12 +539,20 @@ func repositoryVariable(entry string) bool {
 	return false
 }
 
-func output(ctx context.Context, dir, git string, args ...string) (string, error) {
+func gitCommand(ctx context.Context, dir, git string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, git, args...)
 	if dir != "" {
 		cmd.Dir = dir
 		cmd.Env = slices.DeleteFunc(cmd.Environ(), repositoryVariable)
 	}
+	return cmd
+}
+
+func output(ctx context.Context, dir, git string, args ...string) (string, error) {
+	return gitOutput(gitCommand(ctx, dir, git, args...))
+}
+
+func gitOutput(cmd *exec.Cmd) (string, error) {
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

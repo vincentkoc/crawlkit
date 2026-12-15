@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeTestCommit(t *testing.T, ctx context.Context, opts Options, name, contents, message string) {
@@ -128,7 +130,7 @@ func TestPullUsesOnlyTheExactRemoteTrackingRef(t *testing.T) {
 	}
 }
 
-func TestCheckoutFetchedPreservesPinAndTrackingPolicy(t *testing.T) {
+func TestCheckoutFetchedVerifiesCommitAndPreservesTrackingPolicy(t *testing.T) {
 	ctx := t.Context()
 	opts := Options{RepoPath: t.TempDir(), Branch: "main"}
 	if err := EnsureRepo(ctx, opts); err != nil {
@@ -157,6 +159,12 @@ func TestCheckoutFetchedPreservesPinAndTrackingPolicy(t *testing.T) {
 			if err := run(ctx, opts.RepoPath, "git", "update-ref", "refs/remotes/origin/"+branch, newer); err != nil {
 				t.Fatal(err)
 			}
+			if err := checkoutFetched(ctx, target, pinned); err == nil {
+				t.Fatal("accepted a remote ref that moved since fetch")
+			}
+			if err := run(ctx, opts.RepoPath, "git", "update-ref", "refs/remotes/origin/"+branch, pinned, newer); err != nil {
+				t.Fatal(err)
+			}
 			if err := checkoutFetched(ctx, target, pinned); err != nil {
 				t.Fatal(err)
 			}
@@ -177,11 +185,230 @@ func TestCheckoutFetchedPreservesPinAndTrackingPolicy(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(opts.RepoPath, "data"), []byte("dirty"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	const blocked = "refs/remotes/origin/blocked"
+	if err := run(ctx, opts.RepoPath, "git", "update-ref", blocked, newer); err != nil {
+		t.Fatal(err)
+	}
 	if err := checkoutFetched(ctx, Options{RepoPath: opts.RepoPath, Git: "git", Branch: "blocked"}, newer); err == nil {
 		t.Fatal("checkout overwrote a dirty file")
 	}
-	pins, err := output(ctx, opts.RepoPath, "git", "for-each-ref", "--format=%(refname)", "refs/crawlkit-checkout-*")
-	if err != nil || pins != "" {
-		t.Fatalf("checkout refs after success and failure = %q, %v", pins, err)
+	if err := run(ctx, opts.RepoPath, "git", "update-ref", "-d", blocked, newer); err != nil {
+		t.Fatalf("failed checkout did not release the remote ref: %v", err)
+	}
+}
+
+func TestCheckoutFetchedTracksRenamedFetchSource(t *testing.T) {
+	ctx := t.Context()
+	opts := Options{RepoPath: t.TempDir(), Git: "git", Branch: "main"}
+	if err := EnsureRepo(ctx, opts); err != nil {
+		t.Fatal(err)
+	}
+	writeTestCommit(t, ctx, opts, "data", "one", "seed")
+	id, err := ResolveCommit(ctx, opts, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run(ctx, opts.RepoPath, "git", "remote", "add", "origin", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ mode, pattern, branch, want string }{
+		{"true", "+refs/heads/main:refs/remotes/origin/archive", "archive", "refs/heads/main"},
+		{"simple", "+refs/heads/main:refs/remotes/origin/short", "short", ""},
+		{"true", "+refs/heads/source/*:refs/remotes/origin/copy-*", "copy-news", "refs/heads/source/news"},
+	} {
+		t.Run(tc.branch, func(t *testing.T) {
+			target := opts
+			target.Branch = tc.branch
+			for _, args := range [][]string{
+				{"config", "--replace-all", "remote.origin.fetch", tc.pattern},
+				{"config", "branch.autoSetupMerge", tc.mode},
+				{"update-ref", "refs/remotes/origin/" + tc.branch, id},
+			} {
+				if err := run(ctx, opts.RepoPath, "git", args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := checkoutFetched(ctx, target, id); err != nil {
+				t.Fatal(err)
+			}
+			got, err := output(ctx, opts.RepoPath, "git", "config", "--default=", "--get", "branch."+tc.branch+".merge")
+			if err != nil || strings.TrimSpace(got) != tc.want {
+				t.Fatalf("upstream source = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCanceledCheckoutReleasesCommittedPin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX reference-transaction hook")
+	}
+	opts := Options{RepoPath: t.TempDir(), Git: "git", Branch: "archive"}
+	if err := EnsureRepo(t.Context(), opts); err != nil {
+		t.Fatal(err)
+	}
+	writeTestCommit(t, t.Context(), opts, "item", "fetched", "fetched")
+	id, err := ResolveCommit(t.Context(), opts, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"remote", "add", "origin", t.TempDir()},
+		{"update-ref", "refs/remotes/origin/archive", id},
+	} {
+		if err := run(t.Context(), opts.RepoPath, opts.Git, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hooks := t.TempDir()
+	if err := run(t.Context(), opts.RepoPath, opts.Git, "config", "core.hooksPath", hooks); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CHECKOUT_FIXTURE", hooks)
+	hook := `#!/bin/sh
+if test "$1" = committed && grep -q 'refs/heads/crawlkit-checkout-' && test ! -f "$CHECKOUT_FIXTURE/release"; then
+	touch "$CHECKOUT_FIXTURE/ready"
+	while test ! -f "$CHECKOUT_FIXTURE/release"; do sleep .05; done
+fi
+`
+	if err := os.WriteFile(filepath.Join(hooks, "reference-transaction"), []byte(hook), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- checkoutFetched(ctx, opts, id) }()
+	release := func() { _ = os.WriteFile(filepath.Join(hooks, "release"), nil, 0o600) }
+	defer release()
+	for {
+		if _, err := os.Stat(filepath.Join(hooks, "ready")); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("checkout returned before the pin hook: %v", err)
+		case <-ctx.Done():
+			t.Fatal("checkout did not enter the committed pin hook")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	release()
+	if err := <-done; err == nil {
+		t.Fatal("checkout ignored cancellation")
+	}
+	refs, err := output(t.Context(), opts.RepoPath, opts.Git, "for-each-ref", "--format=%(refname)", "refs/heads/crawlkit-checkout-*")
+	if err != nil || refs != "" {
+		t.Fatalf("temporary refs after cancellation = %q, %v", refs, err)
+	}
+}
+
+func TestCheckoutFetchedWithReftable(t *testing.T) {
+	ctx := t.Context()
+	opts := Options{RepoPath: t.TempDir(), Git: "git", Branch: "archive"}
+	out, err := output(ctx, opts.RepoPath, opts.Git, "init", "--ref-format=reftable", "-b", "seed")
+	if err != nil {
+		if strings.Contains(out, "unknown option") || strings.Contains(out, "unknown ref storage format") {
+			t.Skip("installed Git does not support reftable")
+		}
+		t.Fatalf("init reftable: %v: %s", err, out)
+	}
+	writeTestCommit(t, ctx, opts, "item", "fetched", "fetched")
+	id, err := ResolveCommit(ctx, opts, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestCommit(t, ctx, opts, "item", "later", "later")
+	for _, args := range [][]string{
+		{"remote", "add", "origin", t.TempDir()},
+		{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/archive"},
+		{"update-ref", "refs/remotes/origin/archive", id},
+		{"tag", "refs/remotes/origin/archive"},
+	} {
+		if err := run(ctx, opts.RepoPath, opts.Git, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := checkoutFetched(ctx, opts, id); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ResolveCommit(ctx, opts, "HEAD")
+	if err != nil || got != id {
+		t.Fatalf("checked out %q, %v; want %q", got, err, id)
+	}
+	merge, err := output(ctx, opts.RepoPath, opts.Git, "config", "--get", "branch.archive.merge")
+	if err != nil || strings.TrimSpace(merge) != "refs/heads/main" {
+		t.Fatalf("upstream merge = %q, %v", merge, err)
+	}
+}
+
+func TestCheckoutFetchedMatchesNativeTrackingConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode string
+		specs      []string
+		second     bool
+	}{
+		{"simple-renamed", "simple", []string{"+refs/heads/main:refs/remotes/origin/archive"}, false},
+		{"always-renamed", "always", []string{"+refs/heads/main:refs/remotes/origin/archive"}, false},
+		{"native-inherit", "inherit", []string{"+refs/heads/*:refs/remotes/origin/*"}, false},
+		{"exclude-source", "true", []string{"+refs/heads/*:refs/remotes/origin/*", "^refs/heads/archive"}, false},
+		{"exclude-pattern", "true", []string{"+refs/heads/*:refs/remotes/origin/*", "^refs/heads/ar*"}, false},
+		{"two-sources", "true", []string{"+refs/heads/first:refs/remotes/origin/archive", "+refs/heads/second:refs/remotes/origin/archive"}, false},
+		{"two-remotes", "true", []string{"+refs/heads/*:refs/remotes/origin/*"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			type result struct {
+				ok       bool
+				upstream string
+			}
+			exercise := func(native bool) result {
+				t.Helper()
+				ctx := t.Context()
+				opts := Options{RepoPath: t.TempDir(), Git: "git", Branch: "seed"}
+				if err := EnsureRepo(ctx, opts); err != nil {
+					t.Fatal(err)
+				}
+				writeTestCommit(t, ctx, opts, "data", "one", "seed")
+				id, err := ResolveCommit(ctx, opts, "HEAD")
+				if err != nil {
+					t.Fatal(err)
+				}
+				git := func(args ...string) {
+					t.Helper()
+					if err := run(ctx, opts.RepoPath, opts.Git, args...); err != nil {
+						t.Fatal(err)
+					}
+				}
+				opts.Branch = "archive"
+				git("branch", "archive", id)
+				git("config", "branch.archive.remote", "prior")
+				git("config", "branch.archive.merge", "refs/heads/prior")
+				git("config", "branch.autoSetupMerge", tc.mode)
+				git("config", "branch.autoSetupRebase", "remote")
+				git("config", "remote.origin.url", ".")
+				for _, spec := range tc.specs {
+					git("config", "--add", "remote.origin.fetch", spec)
+				}
+				if tc.second {
+					git("config", "remote.other.url", ".")
+					git("config", "remote.other.fetch", "+refs/heads/*:refs/remotes/origin/*")
+				}
+				const ref = "refs/remotes/origin/archive"
+				git("update-ref", ref, id)
+				if native {
+					err = run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch, ref)
+				} else {
+					err = checkoutFetched(ctx, opts, id)
+				}
+				config, readErr := output(ctx, opts.RepoPath, opts.Git, "config", "--null", "--get-regexp", "^branch\\.archive\\.")
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				return result{err == nil, config}
+			}
+			if want, got := exercise(true), exercise(false); got != want {
+				t.Fatalf("tracking result = %+v; native Git produced %+v", got, want)
+			}
+		})
 	}
 }
