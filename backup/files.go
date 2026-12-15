@@ -59,7 +59,7 @@ func CollectFiles(ctx context.Context, root, prefix string) ([]File, error) {
 			return nil, err
 		}
 	}
-	root, err := collectionRoot(root)
+	root, err := fileTreeRoot(root)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -120,8 +120,8 @@ func CollectFiles(ctx context.Context, root, prefix string) ([]File, error) {
 	return files, nil
 }
 
-// Resolve parent components before walking. Preserve the final entry for WalkDir.
-func collectionRoot(root string) (string, error) {
+// Resolve parent components before deriving child names. Preserve the final entry for inspection.
+func fileTreeRoot(root string) (string, error) {
 	if !pathjoin.HasPOSIXParent(root) {
 		return filepath.Clean(root), nil
 	}
@@ -658,8 +658,11 @@ func safeRestoreTarget(root, logical string) (string, error) {
 	if err := validateFileRoot(root); err != nil {
 		return "", err
 	}
-	root = filepath.Clean(root)
-	if root == "" || root == "." {
+	root, err = fileTreeRoot(root)
+	if err != nil {
+		return "", err
+	}
+	if root == "." {
 		return "", fmt.Errorf("restore root is required")
 	}
 	if err := ensureDirectory(root); err != nil {
