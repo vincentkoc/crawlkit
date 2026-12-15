@@ -2,7 +2,11 @@
 
 package cache
 
-import "golang.org/x/sys/unix"
+import (
+	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
+)
 
 // fstatat resolves just the leaf. A search descriptor does not require
 // directory-list permission. Older kernels may support only the read open.
@@ -16,5 +20,15 @@ func inspectSidecarEntry(dir, leaf string) (bool, error) {
 	}
 	defer unix.Close(fd)
 	var info unix.Stat_t
-	return true, unix.Fstatat(fd, leaf, &info, unix.AT_SYMLINK_NOFOLLOW)
+	err = unix.Fstatat(fd, leaf, &info, unix.AT_SYMLINK_NOFOLLOW)
+	if err == unix.ENAMETOOLONG {
+		// A shorter Unicode spelling may still name a live WAL on a
+		// normalization-insensitive filesystem. Preserve the lookup error.
+		for i := range len(leaf) {
+			if leaf[i] >= utf8.RuneSelf {
+				return false, err
+			}
+		}
+	}
+	return true, err
 }
