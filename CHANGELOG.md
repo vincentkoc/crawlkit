@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep file captures in the selected cache directory when its POSIX path traverses a symlink before a parent component.
+
 - Resolve mirror history and write tags in the requested repository when a calling Git hook supplies its own repository and index paths.
 
 - Allow NUL separators in quoted SQLite FTS5 search phrases and terms.
