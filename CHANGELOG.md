@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prune obsolete hard links to symlinks independently when an APFS backup uses an alternate spelling for the retained link.
+
 - Preserve the record directory when the reserved attachment directory links to one of its ancestors.
 
 - Preserve SQLite data when a long spelling prevents checking for an existing WAL on a normalizing or case-folding filesystem. Retain an ambiguous lookup error when the filesystem cannot establish its component limit.
