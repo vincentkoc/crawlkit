@@ -56,7 +56,7 @@ func EnsureRepo(ctx context.Context, opts Options) error {
 		if opts.Branch != "" {
 			remoteRef := "refs/remotes/origin/" + opts.Branch
 			if _, err := output(ctx, opts.RepoPath, opts.Git, "rev-parse", "--verify", remoteRef); err == nil {
-				return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch, "origin/"+opts.Branch)
+				return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch, remoteRef)
 			}
 			return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch)
 		}
@@ -105,7 +105,7 @@ func Pull(ctx context.Context, opts Options) error {
 	if _, err := output(ctx, opts.RepoPath, opts.Git, "rev-parse", "--verify", remoteRef); err != nil {
 		return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch)
 	}
-	return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch, "origin/"+opts.Branch)
+	return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch, remoteRef)
 }
 
 func PullCurrent(ctx context.Context, opts Options) error {
@@ -123,7 +123,7 @@ func PullCurrent(ctx context.Context, opts Options) error {
 		return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch)
 	}
 	if localErr != nil {
-		return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch, "origin/"+opts.Branch)
+		return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch, remoteRef)
 	}
 	if err := run(ctx, opts.RepoPath, opts.Git, "checkout", opts.Branch); err != nil {
 		return err
@@ -190,7 +190,7 @@ func syncBranchForWrite(ctx context.Context, opts Options) error {
 	}
 	localRef := "refs/heads/" + opts.Branch
 	if _, err := output(ctx, opts.RepoPath, opts.Git, "rev-parse", "--verify", localRef); err != nil {
-		return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch, "origin/"+opts.Branch)
+		return run(ctx, opts.RepoPath, opts.Git, "checkout", "-B", opts.Branch, remoteRef)
 	}
 	if err := run(ctx, opts.RepoPath, opts.Git, "checkout", opts.Branch); err != nil {
 		return err
@@ -207,7 +207,7 @@ func syncBranchForWrite(ctx context.Context, opts Options) error {
 		"-c", "commit.gpgsign=false",
 		"-c", "user.name=crawlkit",
 		"-c", "user.email=crawlkit@example.invalid",
-		"rebase", "--reapply-cherry-picks", "--empty=keep", "origin/"+opts.Branch,
+		"rebase", "--reapply-cherry-picks", "--empty=keep", remoteRef,
 	); err != nil {
 		if stashed {
 			return fmt.Errorf("rebase archive branch (local changes remain in git stash): %w", err)

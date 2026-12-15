@@ -940,6 +940,10 @@ func TestSyncCurrentForWritePreservesLegacyBranch(t *testing.T) {
 	if err := run(ctx, repo, "git", "tag", "legacy"); err != nil {
 		t.Fatal(err)
 	}
+	// This archive tag names the old commit, distinct from the fetched branch.
+	if err := run(ctx, repo, "git", "tag", "origin/legacy"); err != nil {
+		t.Fatal(err)
+	}
 	writeTestCommit(t, ctx, seedOpts, "remote.txt", "remote\n", "archive: remote")
 	if err := PushAtomic(ctx, seedOpts, "HEAD"); err != nil {
 		t.Fatal(err)
