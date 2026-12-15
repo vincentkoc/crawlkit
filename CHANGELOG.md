@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Allow NUL separators in quoted SQLite FTS5 search phrases and terms.
+
 - Preserve an existing TOML configuration when a replacement write fails before writing any bytes.
 
 - Open and create POSIX mirrors in the selected directory when a symlink precedes a parent path component.
