@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Capture a Windows SQLite main file at the filename limit when its optional WAL and SHM names exceed the volume’s component limit.
+- Capture a Windows SQLite main file at the filename limit when its optional WAL and SHM names exceed the volume’s component limit, including in directories that permit named access only.
 
 - Clean up SQLite capture staging in a write/search-only destination after publication or a failed copy.
 
