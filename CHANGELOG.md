@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix a terminal browser shutdown hang and a race closing the input reader when the browser receives an interrupt or termination signal.
+
 - Return an error instead of panicking when validating a chunk or completion against a nil GitHub or Slack seed plan.
 
 - Give routine Go module and GitHub Actions updates a seven-day Dependabot cooldown.
