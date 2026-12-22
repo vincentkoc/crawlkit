@@ -14,6 +14,8 @@
 
 - Development: use the tiny AWS Crabbox class and automatic root disk sizing for routine checks.
 
+- Fix a terminal browser shutdown hang and a race closing the input reader when the browser receives an interrupt or termination signal.
+
 ## 0.20.0 - 2026-12-21
 
 **Highlights:** Opt in to hybrid encryption for new backups and apply SQLite schema migrations atomically. Go 1.27.5 fixes four reachable standard library vulnerabilities.
