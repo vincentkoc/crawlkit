@@ -8,6 +8,8 @@
 
 - Show remaining control characters in terminal browser rows and details as codes.
 
+- Fix a terminal browser shutdown hang and a race closing the input reader when the browser receives an interrupt or termination signal.
+
 ## 0.20.1 - 2026-12-22
 
 **Highlights:** `crawlctl` keeps logs, locks and history with the selected config and shows help for each subcommand. Reading large backups uses less memory. The CodeQL update fixes token redaction in debug artifacts.
